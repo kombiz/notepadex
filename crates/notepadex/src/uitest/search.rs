@@ -390,3 +390,36 @@ fn a_clone_in_the_session_and_the_watch() {
         assert_eq!(read_only(&mut ui), 2, "set in the clone");
     });
 }
+
+/// A session is loaded that has the cloned document too: both tabs still
+/// go with it.
+#[test]
+fn a_session_loaded_over_a_clone() {
+    use crate::resources::cmd::*;
+    isolated("search::a_session_loaded_over_a_clone", || {
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple").unwrap();
+        let mut ui = Ui::sized(
+            false,
+            std::slice::from_ref(&path),
+            egui::vec2(1400.0, 900.0),
+        );
+        let ctx = ui.h.ctx.clone();
+        let first = ui.app().tab().id;
+        ui.app().run_command(&ctx, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+        let xml = crate::session::to_npp_xml(ui.app());
+        crate::session::load_npp_xml(ui.app(), &xml).unwrap();
+        ui.settle();
+        let i = ui.app().tabs.iter().position(|t| t.id == first).unwrap();
+        ui.app().activate(i);
+        ui.settle();
+        let shown = ui.text();
+        ui.app().doc().replace_range(0, 0, "x");
+        ui.key(CTRL, Key::S);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!((shown.as_str(), saved.as_str()), ("apple", "xapple"));
+        assert_eq!(ui.app().tabs.len(), 2);
+        ui.app().activate(1 - i);
+        assert_eq!(ui.text(), "xapple");
+    });
+}

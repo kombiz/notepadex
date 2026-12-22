@@ -586,6 +586,13 @@ fn open(app: &mut App, session: &Session, replace: bool) -> usize {
         let Some(r) = app.tabs.iter().position(|t| t.id == twin) else {
             continue;
         };
+        // an open document that has a clone keeps it: with another one, the
+        // first would be left with an empty stand-in
+        let clone = app.tabs[r].split.twin;
+        if let Some(clone) = clone.filter(|c| app.tabs.iter().any(|t| t.id == *c)) {
+            ids.push((k, clone));
+            continue;
+        }
         let t = &session.tabs[k];
         let mut stand_in = Document::new();
         stand_in.path = app.tabs[r].doc.path.clone();
