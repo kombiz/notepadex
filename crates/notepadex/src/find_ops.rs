@@ -1279,7 +1279,7 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
             if failed.is_empty() {
                 String::new()
             } else {
-                format!("; not changed: {}", failed.join(", "))
+                format!("; not saved: {}", failed.join(", "))
             }
         ),
     );

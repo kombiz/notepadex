@@ -76,7 +76,7 @@ fn utf16_files() {
         click(&mut ui, "Yes");
         let done = ui.message().unwrap_or_default();
         assert!(
-            done.contains("3 occurrences were replaced in 3 files; not changed: "),
+            done.contains("3 occurrences were replaced in 3 files; not saved: "),
             "{done}"
         );
         assert!(done.ends_with("broken.txt"), "{done}");
