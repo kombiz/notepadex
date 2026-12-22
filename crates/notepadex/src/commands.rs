@@ -446,8 +446,17 @@ impl App {
         }
         let guard = {
             let tab = self.tab();
-            (tab.view.read_only && id != IDM_FILE_RELOAD)
-                .then(|| (tab.id, tab.doc.revision(), tab.doc.clone()))
+            // these read the bytes another way, as Notepad++ does here too
+            let reads = matches!(
+                id,
+                IDM_FILE_RELOAD
+                    | IDM_FORMAT_ANSI
+                    | IDM_FORMAT_AS_UTF_8
+                    | IDM_FORMAT_UTF_8
+                    | IDM_FORMAT_UTF_16BE
+                    | IDM_FORMAT_UTF_16LE
+            );
+            (tab.view.read_only && !reads).then(|| (tab.id, tab.doc.revision(), tab.doc.clone()))
         };
         self.run_command_inner(ctx, id);
         if let Some((tab_id, revision, doc)) = guard {

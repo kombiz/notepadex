@@ -323,10 +323,13 @@ pub fn character_set(id: i32) -> Option<u16> {
         .map(|c| c.1)
 }
 
-/// The bytes of a document: of its file when it is unchanged.
+/// The bytes of a document's text: of its file when it is unchanged, unless
+/// the file holds something else (a password-protected file, a notebook).
 fn raw_bytes(doc: &nex_core::Document) -> Vec<u8> {
     match &doc.path {
-        Some(p) if !doc.is_dirty() && p.exists() => std::fs::read(p).ok(),
+        Some(p) if !doc.is_dirty() && !doc.is_encrypted() && doc.format.is_none() => {
+            nex_core::fs::read(p).ok()
+        }
         _ => None,
     }
     .unwrap_or_else(|| doc.to_bytes())
@@ -334,11 +337,15 @@ fn raw_bytes(doc: &nex_core::Document) -> Vec<u8> {
 
 /// Encoding > ANSI, UTF-8, UTF-16: from or to ANSI or a character set the
 /// bytes are read again, as Notepad++ does; between the Unicode encodings
-/// only the file changes. What is not UTF-8 is not read as UTF-8: saving
-/// would lose the bytes that cannot be shown.
+/// only the file changes. Notepad++ keeps bytes that are no text in the new
+/// encoding. A document here cannot, so it stays as it is then.
 pub fn read_as(app: &mut App, to: Encoding) {
     const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
-    let unicode = |e| !matches!(e, Encoding::Ansi | Encoding::CodePage(_));
+    let page = |e| match e {
+        Encoding::Ansi => Some(nex_core::ansi_code_page()),
+        Encoding::CodePage(cp) => Some(cp),
+        _ => None,
+    };
     let doc = app.doc();
     let from = doc.encoding;
     if from == to {
@@ -346,27 +353,45 @@ pub fn read_as(app: &mut App, to: Encoding) {
     }
     let clean = !doc.is_dirty();
     let old = raw_bytes(doc);
-    if !unicode(from) || !unicode(to) {
+    let read_again = match (page(from), page(to)) {
+        (None, None) => false,
+        // not when characters were typed that the code page does not have
+        (Some(cp), _) => {
+            old != doc.to_bytes() || nex_core::decode_code_page(&old, cp) == doc.text()
+        }
+        (None, Some(_)) => true,
+    };
+    if read_again {
         let bytes = match from {
-            // Unicode text is UTF-8 in Notepad++'s memory
+            // Unicode text is UTF-8 in Notepad++'s memory, without a mark
             Encoding::Utf16LeBom | Encoding::Utf16BeBom => doc.text().into_bytes(),
-            Encoding::Utf8Bom => old.strip_prefix(UTF8_BOM).unwrap_or(&old).to_vec(),
+            Encoding::Utf8 | Encoding::Utf8Bom => {
+                old.strip_prefix(UTF8_BOM).unwrap_or(&old).to_vec()
+            }
             _ => old.clone(),
         };
-        let marked = [UTF8_BOM, &[0xFF, 0xFE], &[0xFE, 0xFF]]
-            .iter()
-            .any(|bom| bytes.starts_with(bom));
-        let text = if to == Encoding::Ansi {
-            nex_core::decode_code_page(&bytes, nex_core::ansi_code_page())
+        // a Unicode file that was read in a character set
+        let marked = matches!(from, Encoding::CodePage(_))
+            && [UTF8_BOM, &[0xFF, 0xFE], &[0xFE, 0xFF]]
+                .iter()
+                .any(|mark| bytes.starts_with(mark));
+        let text = if let Some(cp) = page(to) {
+            let text = nex_core::decode_code_page(&bytes, cp);
+            (nex_core::encode_code_page(&text, cp) == bytes).then_some(text)
         } else if marked {
-            nex_core::decode(&bytes).0
-        } else if let Ok(text) = String::from_utf8(bytes) {
-            text
+            let (text, encoding) = nex_core::decode(&bytes);
+            (nex_core::encode(&text, encoding) == bytes).then_some(text)
         } else {
+            String::from_utf8(bytes).ok()
+        };
+        let Some(text) = text else {
+            let name = to.display_name();
             app.dialogs.message(
                 "Encoding",
-                "The text is not valid UTF-8, so reading it as Unicode would lose characters.\n\n\
-                 To save it in this encoding, use Encoding > Convert to.",
+                format!(
+                    "Reading this text as {name} would lose characters, so nothing was changed.\n\n\
+                     To save it as {name}, use Encoding > Convert to {name}."
+                ),
             );
             return;
         };
