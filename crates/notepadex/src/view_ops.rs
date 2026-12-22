@@ -323,16 +323,68 @@ pub fn character_set(id: i32) -> Option<u16> {
         .map(|c| c.1)
 }
 
+/// The bytes of a document: of its file when it is unchanged.
+fn raw_bytes(doc: &nex_core::Document) -> Vec<u8> {
+    match &doc.path {
+        Some(p) if !doc.is_dirty() && p.exists() => std::fs::read(p).ok(),
+        _ => None,
+    }
+    .unwrap_or_else(|| doc.to_bytes())
+}
+
+/// Encoding > ANSI, UTF-8, UTF-16: from or to ANSI or a character set the
+/// bytes are read again, as Notepad++ does; between the Unicode encodings
+/// only the file changes. What is not UTF-8 is not read as UTF-8: saving
+/// would lose the bytes that cannot be shown.
+pub fn read_as(app: &mut App, to: Encoding) {
+    const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+    let unicode = |e| !matches!(e, Encoding::Ansi | Encoding::CodePage(_));
+    let doc = app.doc();
+    let from = doc.encoding;
+    if from == to {
+        return;
+    }
+    let clean = !doc.is_dirty();
+    let old = raw_bytes(doc);
+    if !unicode(from) || !unicode(to) {
+        let bytes = match from {
+            // Unicode text is UTF-8 in Notepad++'s memory
+            Encoding::Utf16LeBom | Encoding::Utf16BeBom => doc.text().into_bytes(),
+            Encoding::Utf8Bom => old.strip_prefix(UTF8_BOM).unwrap_or(&old).to_vec(),
+            _ => old.clone(),
+        };
+        let marked = [UTF8_BOM, &[0xFF, 0xFE], &[0xFE, 0xFF]]
+            .iter()
+            .any(|bom| bytes.starts_with(bom));
+        let text = if to == Encoding::Ansi {
+            nex_core::decode_code_page(&bytes, nex_core::ansi_code_page())
+        } else if marked {
+            nex_core::decode(&bytes).0
+        } else if let Ok(text) = String::from_utf8(bytes) {
+            text
+        } else {
+            app.dialogs.message(
+                "Encoding",
+                "The text is not valid UTF-8, so reading it as Unicode would lose characters.\n\n\
+                 To save it in this encoding, use Encoding > Convert to.",
+            );
+            return;
+        };
+        doc.set_text(&text);
+    }
+    doc.encoding = to;
+    if clean && doc.to_bytes() == old {
+        doc.mark_clean();
+    } else {
+        doc.mark_dirty();
+    }
+}
+
 /// Encoding > Character sets: reads the document again in that character
 /// set (from the file when it is unchanged, otherwise from its bytes).
 fn reinterpret(app: &mut App, cp: u16) {
     let doc = app.doc();
-    let bytes = match &doc.path {
-        Some(p) if !doc.is_dirty() && p.exists() => std::fs::read(p).ok(),
-        _ => None,
-    }
-    .unwrap_or_else(|| doc.to_bytes());
-    let text = nex_core::decode_code_page(&bytes, cp);
+    let text = nex_core::decode_code_page(&raw_bytes(doc), cp);
     let clean = !doc.is_dirty();
     doc.set_text(&text);
     doc.encoding = Encoding::CodePage(cp);

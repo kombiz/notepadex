@@ -509,3 +509,63 @@ fn opens_menus() {
         assert!(picture.px.iter().any(|p| *p != first), "an empty window");
     });
 }
+
+/// Encoding > ANSI, UTF-8, ...: the same bytes, read another way.
+#[test]
+fn encoding_reads_the_bytes_again() {
+    isolated("menus::encoding_reads_the_bytes_again", || {
+        use nex_core::Encoding::{self, *};
+        let choose = |ui: &mut Ui, name: &str| {
+            let entry = open(ui, &["Encoding".to_string()])
+                .into_iter()
+                .find(|e| plain(std::slice::from_ref(&e.label)) == name)
+                .unwrap_or_else(|| panic!("no {name}"));
+            ui.click_at(entry.rect.center());
+        };
+        let state = |ui: &mut Ui| -> (String, Encoding, bool) {
+            let doc = ui.app().doc();
+            (doc.text(), doc.encoding, doc.is_dirty())
+        };
+        let is = |text: &str, encoding, dirty| (text.to_string(), encoding, dirty);
+        let path = work_dir().join("text.txt");
+        let start = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            Ui::sized(false, std::slice::from_ref(&path), TALL)
+        };
+
+        // ANSI and UTF-8 read the bytes anew, and nothing is to be saved
+        let mut ui = start("é".as_bytes());
+        assert_eq!(state(&mut ui), is("é", Utf8, false));
+        choose(&mut ui, "ANSI");
+        assert_eq!(state(&mut ui), is("Ã©", Ansi, false));
+        choose(&mut ui, "UTF-8");
+        assert_eq!(state(&mut ui), is("é", Utf8, false));
+        // the other Unicode encodings keep the text, but the file changes
+        choose(&mut ui, "UTF-16 LE BOM");
+        assert_eq!(state(&mut ui), is("é", Utf16LeBom, true));
+        choose(&mut ui, "UTF-8-BOM");
+        assert_eq!(state(&mut ui), is("é", Utf8Bom, true));
+
+        // edits stay
+        let mut ui = start("é".as_bytes());
+        ui.app().doc().replace_range(1, 1, "ü");
+        choose(&mut ui, "ANSI");
+        assert_eq!(state(&mut ui), is("Ã©Ã¼", Ansi, true));
+
+        // back from a character set, by the bytes of the file
+        let mut ui = start("é".as_bytes());
+        ui.app().doc().encoding = CodePage(1251);
+        ui.app().doc().set_text("Г©");
+        ui.app().doc().mark_clean();
+        choose(&mut ui, "UTF-8");
+        assert_eq!(state(&mut ui), is("é", Utf8, false));
+
+        // not UTF-8: left alone, as saving would lose what cannot be read
+        let mut ui = start(b"caf\xe9 cr\xe8me");
+        let before = state(&mut ui);
+        assert_eq!(before.0, "café crème");
+        choose(&mut ui, "UTF-8");
+        assert_eq!(state(&mut ui), before);
+        assert!(!ui.dialogs().is_empty(), "nothing said why");
+    });
+}
