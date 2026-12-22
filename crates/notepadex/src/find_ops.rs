@@ -1008,7 +1008,7 @@ fn read_text(path: &Path) -> Option<String> {
 /// or password-protected file.
 pub fn text_of(bytes: &[u8]) -> Option<String> {
     // binary files are left out, as Notepad++ does
-    if bytes.len() > 100 * 1024 * 1024 || bytes.iter().take(8000).any(|b| *b == 0) {
+    if bytes.len() > 100 * 1024 * 1024 || nex_core::is_binary(bytes) {
         return None;
     }
     // password-protected files: nothing to search without the password
@@ -1211,6 +1211,16 @@ fn search_in_browser(app: &mut App, ctx: &egui::Context, q: Query, files: Vec<Pa
     );
 }
 
+/// Whether saving a file with a UTF-16 mark would lose bytes that are not
+/// UTF-16 text, such as half a character at its end.
+fn is_broken_utf16(bytes: &[u8]) -> bool {
+    let marked = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    marked && {
+        let (text, encoding) = nex_core::decode(bytes);
+        nex_core::encode(&text, encoding) != bytes
+    }
+}
+
 /// Replace in Files, with the files at hand (the web app reads them first).
 fn replace_in_files(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
     let (files, ctx) = (files.to_vec(), ctx.clone());
@@ -1224,6 +1234,7 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
     let with = app.dialogs.find.text("IDREPLACEWITH").to_string();
     let mut total = 0;
     let mut changed = 0;
+    let mut failed: Vec<String> = Vec::new();
     for path in files {
         // an open document is changed in the editor
         if let Some(i) = app
@@ -1240,26 +1251,36 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
         let Ok(bytes) = nex_core::fs::read(path) else {
             continue;
         };
-        if bytes.iter().take(8000).any(|b| *b == 0) || nex_core::age::is_encrypted(&bytes) {
+        if nex_core::is_binary(&bytes) || nex_core::age::is_encrypted(&bytes) {
             continue;
         }
         let (text, encoding) = nex_core::decode(&bytes);
         let len = text.chars().count();
         if let Ok((new, n)) = replace_in(&q, &with, &text, 0, len) {
-            if n > 0
+            if n == 0 {
+                continue;
+            }
+            if !is_broken_utf16(&bytes)
                 && nex_core::safe_write::write_quick(path, nex_core::encode(&new, encoding)).is_ok()
             {
                 total += n;
                 changed += 1;
+            } else {
+                failed.push(path.display().to_string());
             }
         }
     }
     app.notify(
         ctx,
         format!(
-            "Replace in Files: {total} occurrence{} replaced in {changed} file{}",
+            "Replace in Files: {total} occurrence{} replaced in {changed} file{}{}",
             if total == 1 { " was" } else { "s were" },
-            if changed == 1 { "" } else { "s" }
+            if changed == 1 { "" } else { "s" },
+            if failed.is_empty() {
+                String::new()
+            } else {
+                format!("; not saved: {}", failed.join(", "))
+            }
         ),
     );
 }
@@ -1675,9 +1696,7 @@ fn save_multibuffer(app: &mut App, ctx: &egui::Context, k: usize) {
     let paths: Vec<PathBuf> = mb
         .edited_files()
         .into_iter()
-        .map(|i| &mb.files[i])
-        .filter(|f| tab_of(&app.tabs, f.tab, f.path.as_ref()).is_none())
-        .filter_map(|f| f.path.clone())
+        .filter_map(|i| mb.files[i].path.clone())
         .collect();
     let ctx = ctx.clone();
     crate::platform::with_files(app, paths, move |app| save_edited(app, &ctx, k));
@@ -1695,6 +1714,12 @@ fn save_edited(app: &mut App, ctx: &egui::Context, k: usize) {
     let mut failed: Vec<String> = Vec::new();
     for file in mb.edited_files() {
         let info = mb.files[file].clone();
+        // open in a tab or not
+        let broken = |p| nex_core::fs::read(p).is_ok_and(|b| is_broken_utf16(&b));
+        if info.path.as_deref().is_some_and(broken) {
+            failed.push(info.name);
+            continue;
+        }
         match tab_of(&app.tabs, info.tab, info.path.as_ref()) {
             Some(i) => match mb.apply_to(file, &mut app.tabs[i].doc) {
                 // a document without a file keeps the edits unsaved
@@ -2931,6 +2956,16 @@ x",
         assert!(!clear.2);
         let purge = m.iter().find(|x| x.0 == "Purge for every search").unwrap();
         assert!(!purge.2 && !purge.3);
+    }
+
+    #[test]
+    fn searches_utf16_files_but_not_binary_ones() {
+        use nex_core::Encoding;
+        for encoding in [Encoding::Utf16LeBom, Encoding::Utf16BeBom] {
+            let bytes = nex_core::encode("one naïve line", encoding);
+            assert_eq!(text_of(&bytes).as_deref(), Some("one naïve line"));
+        }
+        assert_eq!(text_of(b"MZ\x90\0\x03\0\0\0one"), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

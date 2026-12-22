@@ -1137,7 +1137,7 @@ fn binary_file(path: &Path) -> bool {
     std::fs::File::open(path)
         .and_then(|f| f.take(8000).read_to_end(&mut head))
         .is_ok()
-        && scan::is_binary(&head)
+        && nex_core::is_binary(&head)
 }
 
 /// Asks before copying or deleting.

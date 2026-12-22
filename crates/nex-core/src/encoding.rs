@@ -403,6 +403,12 @@ fn utf16_without_bom(bytes: &[u8]) -> Option<bool> {
     }
 }
 
+/// Whether the start of a file is not text (UTF-16 with a mark is).
+pub fn is_binary(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(8000)];
+    !head.starts_with(&[0xFF, 0xFE]) && !head.starts_with(&[0xFE, 0xFF]) && head.contains(&0)
+}
+
 /// Detects the encoding of raw file content and decodes it.
 pub fn decode(bytes: &[u8]) -> (String, Encoding) {
     decode_detecting(
