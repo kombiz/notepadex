@@ -102,33 +102,38 @@ fn broken_utf16_in_editable_results() {
         broken.push(b'x');
         std::fs::write(&path, &broken).unwrap();
 
-        let mut ui = Ui::sized(false, &[], egui::vec2(1400.0, 900.0));
-        let hit = Hit {
-            line: 0,
-            cols: (0, 5),
-            text: "apple".into(),
-            more: Vec::new(),
-        };
-        let file = FileHits {
-            name: "broken.txt".into(),
-            path: Some(path.clone()),
-            tab: None,
-            hits: vec![hit],
-            collapsed: false,
-            notes: Vec::new(),
-        };
-        show_results_editable(ui.app(), "Results".into(), vec![file]);
-        ui.settle();
-        let excerpt = ui
-            .seen()
-            .into_iter()
-            .find(|s| s.value.starts_with("apple"))
-            .expect("no excerpt");
-        ui.click_at(excerpt.rect.left_center() + egui::vec2(2.0, 0.0));
-        ui.type_text("pine");
-        ui.key(CTRL, Key::S);
-        let done = ui.message().unwrap_or_default();
-        assert!(done.contains("Saved 0 files; not saved"), "{done}");
-        assert_eq!(std::fs::read(&path).unwrap(), broken);
+        // closed, and open in a tab
+        for open in [vec![], vec![path.clone()]] {
+            let mut ui = Ui::sized(false, &open, egui::vec2(1400.0, 900.0));
+            let hit = Hit {
+                line: 0,
+                cols: (0, 5),
+                text: "apple".into(),
+                more: Vec::new(),
+            };
+            let file = FileHits {
+                name: "broken.txt".into(),
+                path: Some(path.clone()),
+                tab: None,
+                hits: vec![hit],
+                collapsed: false,
+                notes: Vec::new(),
+            };
+            show_results_editable(ui.app(), "Results".into(), vec![file]);
+            ui.settle();
+            let excerpt = ui
+                .seen()
+                .into_iter()
+                .filter(|s| s.value.starts_with("apple"))
+                // under the editor, which shows the file too when it is open
+                .max_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+                .expect("no excerpt");
+            ui.click_at(excerpt.rect.left_center() + egui::vec2(2.0, 0.0));
+            ui.type_text("pine");
+            ui.key(CTRL, Key::S);
+            let done = ui.message().unwrap_or_default();
+            assert!(done.contains("Saved 0 files; not saved"), "{done}");
+            assert_eq!(std::fs::read(&path).unwrap(), broken);
+        }
     });
 }
