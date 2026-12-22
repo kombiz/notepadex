@@ -163,8 +163,16 @@ fn replace_and_read_only() {
         let done = ui.message().unwrap_or_default();
         assert!(done.contains("read only"), "{done}");
 
-        // by its own path, and by another one
-        for folder in [dir.clone(), dir.join("..").join("work")] {
+        // the folder of the open document and the one searched, each named
+        // straight and by a detour (as Save As and sessions leave it)
+        let detour = dir.join("..").join("work");
+        for (open, folder) in [
+            (&dir, &dir),
+            (&dir, &detour),
+            (&detour, &dir),
+            (&detour, &detour),
+        ] {
+            ui.app().doc().path = Some(open.join("locked.txt"));
             let find = &mut ui.app().dialogs.find;
             find.set_text("IDD_FINDINFILES_DIR_COMBO", folder.display().to_string());
             ui.key(CTRL_SHIFT, Key::F);

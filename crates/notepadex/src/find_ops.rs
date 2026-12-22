@@ -1243,16 +1243,16 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
     let mut changed = 0;
     let mut failed: Vec<String> = Vec::new();
     let mut read_only: Vec<String> = Vec::new();
+    // Save As and sessions keep the path as it was given
+    let real_path = |p: &Path| nex_core::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let open: Vec<(usize, PathBuf)> = (app.tabs.iter().enumerate())
+        .filter(|(_, t)| !t.split.shadow)
+        .filter_map(|(i, t)| Some((i, real_path(t.doc.path.as_deref()?))))
+        .collect();
     for path in files {
-        // an open document is changed in the editor, by whatever way its
-        // folder was named (as App::open_path has it)
-        let real = nex_core::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        let real = nex_core::wsl::normalize(&real);
-        if let Some(i) = app
-            .tabs
-            .iter()
-            .position(|t| t.doc.path.as_deref() == Some(&real) && !t.split.shadow)
-        {
+        // an open document is changed in the editor
+        let real = real_path(path);
+        if let Some(&(i, _)) = open.iter().find(|(_, p)| *p == real) {
             let len = app.tabs[i].doc.len_chars();
             if app.tabs[i].view.read_only {
                 let text = app.tabs[i].doc.text();
