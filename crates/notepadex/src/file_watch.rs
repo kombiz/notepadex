@@ -60,6 +60,11 @@ pub fn detection(app: &App) -> Option<Detection> {
 }
 
 impl Watch {
+    /// A question is open: nothing goes on behind it.
+    pub fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
     /// The document of `tab` was just written to or read from `path`.
     pub fn synced(&mut self, tab: u64, path: PathBuf) {
         let stamp = file_stamp(&path);
@@ -242,7 +247,8 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
 
 /// Asks before File > Reload from Disk loses the changes of the document.
 pub fn ask_to_discard(app: &mut App) {
-    app.watch.asking = Some(Ask::Discard(app.tab().id));
+    let id = app.tab().id;
+    app.watch.asking.get_or_insert(Ask::Discard(id));
 }
 
 fn ask(app: &mut App, ctx: &egui::Context) {
@@ -275,8 +281,10 @@ fn ask(app: &mut App, ctx: &egui::Context) {
         ),
         Ask::Discard(_) => (
             "Reload",
-            "Are you sure you want to reload the current file and lose the changes made in NotepadEX?"
-                .to_string(),
+            format!(
+                "\"{}\"\n\nAre you sure you want to reload this file and lose the changes made in NotepadEX?",
+                crate::remote::shown(&path)
+            ),
         ),
         Ask::Keep(_) => (
             "Keep non existing file",
@@ -287,6 +295,8 @@ fn ask(app: &mut App, ctx: &egui::Context) {
         ),
     };
     let mut answer = None;
+    // Enter and Escape give the answer that loses nothing
+    let safe = matches!(asking, Ask::Keep(_));
     egui::Modal::new(egui::Id::unique("file_status_changed")).show(ctx, |ui| {
         ui.set_max_width(420.0);
         ui.strong(title);
@@ -294,13 +304,20 @@ fn ask(app: &mut App, ctx: &egui::Context) {
         ui.label(text);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button("Yes").clicked() {
+            let (yes, no) = (ui.button("Yes"), ui.button("No"));
+            if yes.clicked() {
                 answer = Some(true);
             }
-            if ui.button("No").clicked() {
+            if no.clicked() {
                 answer = Some(false);
             }
+            if !yes.has_focus() && !no.has_focus() {
+                if safe { yes } else { no }.request_focus();
+            }
         });
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            answer = Some(safe);
+        }
     });
     let Some(yes) = answer else {
         return;
@@ -319,10 +336,7 @@ fn ask(app: &mut App, ctx: &egui::Context) {
         // not reloaded: the document no longer matches its file
         (Ask::Reload(_), false) | (Ask::Keep(_), true) => app.tabs[index].doc.mark_dirty(),
         (Ask::Keep(_), false) => app.remove_tab(id),
-        (Ask::Discard(_), true) => {
-            app.activate(index);
-            app.reload_from_disk();
-        }
+        (Ask::Discard(_), true) => app.reload_from_disk(id),
         (Ask::Discard(_), false) => {}
     }
 }

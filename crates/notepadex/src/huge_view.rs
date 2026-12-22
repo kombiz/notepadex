@@ -1524,6 +1524,7 @@ pub fn show(app: &mut App, ui: &mut Ui, index: usize) {
         && is_active
         && ctx.memory(|m| m.focused().is_none())
         && !crate::os_window::modal_open()
+        && !app.watch.is_asking()
         && !ctx.input(|i| i.pointer.any_down())
     {
         ui.memory_mut(|m| m.request_focus(focus_id));

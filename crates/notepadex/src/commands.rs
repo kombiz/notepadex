@@ -461,21 +461,23 @@ impl App {
     }
 
     /// File > Reload from Disk, without a question.
-    pub fn reload_from_disk(&mut self) {
-        let Some(path) = self.tab().doc.path.clone() else {
+    pub fn reload_from_disk(&mut self, id: u64) {
+        let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let Some(path) = self.tabs[i].doc.path.clone() else {
             return;
         };
         #[cfg(target_arch = "wasm32")]
-        if crate::platform::web_fs::wait_for(&path, |app| app.reload_from_disk()) {
+        if crate::platform::web_fs::wait_for(&path, move |app| app.reload_from_disk(id)) {
             return;
         }
         match crate::editorconfig::load(self, &path) {
             Ok(doc) => {
-                let tab = self.tab();
+                let tab = &mut self.tabs[i];
                 let caret = tab.doc.sel.caret;
                 tab.doc = doc;
                 tab.doc.set_caret(caret, false);
-                let id = tab.id;
                 self.watch.synced(id, path);
             }
             Err(e) => self.dialogs.message("Reload failed", e.to_string()),
@@ -508,7 +510,8 @@ impl App {
                 if self.tab().doc.is_dirty() && self.tab().doc.path.is_some() {
                     crate::file_watch::ask_to_discard(self);
                 } else {
-                    self.reload_from_disk();
+                    let id = self.tab().id;
+                    self.reload_from_disk(id);
                 }
             }
             IDM_FILE_SAVE => {

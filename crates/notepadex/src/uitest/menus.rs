@@ -687,3 +687,56 @@ fn reload_asks_before_changes_are_lost() {
         );
     });
 }
+
+/// While Reload from Disk asks, neither keys nor a macro go on behind it.
+#[test]
+fn nothing_goes_on_behind_the_reload_question() {
+    use crate::macros::Step;
+    use crate::resources::cmd::{IDM_FILE_RELOAD, IDM_FILE_SAVE};
+    isolated("menus::nothing_goes_on_behind_the_reload_question", || {
+        let mut problems = Problems::default();
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple").unwrap();
+        let mut ui = Ui::sized(false, std::slice::from_ref(&path), TALL);
+        ui.app().doc().replace_range(0, 0, "my ");
+        ui.app().tab().view.focus = true;
+        ui.settle();
+        let mut check = |ui: &mut Ui, what: &str| {
+            let file = std::fs::read_to_string(&path).unwrap();
+            let is = (ui.text(), file);
+            let ok = is == ("my apple".to_string(), "apple".to_string());
+            problems.check(ok, || format!("{what}: {is:?}"));
+        };
+        let says = |ui: &Ui, text: &str| {
+            (ui.seen().iter()).any(|s| s.label.contains(text) || s.value.contains(text))
+        };
+        let asks = |ui: &Ui| says(ui, "lose the changes");
+
+        ui.key(CTRL, Key::R);
+        let named = says(&ui, "text.txt\"\n");
+        ui.type_text("y");
+        ui.key(CTRL, Key::S);
+        check(&mut ui, "keys");
+        ui.key(Modifiers::NONE, Key::Escape);
+        assert!(!asks(&ui), "Escape");
+        check(&mut ui, "Escape");
+        // Enter is the answer that loses nothing
+        ui.key(CTRL, Key::R);
+        ui.key(Modifiers::NONE, Key::Enter);
+        assert!(!asks(&ui), "Enter");
+        check(&mut ui, "Enter");
+
+        let ctx = ui.h.ctx.clone();
+        let steps = [
+            Step::Command(IDM_FILE_RELOAD),
+            Step::Text("macro".into()),
+            Step::Command(IDM_FILE_SAVE),
+        ];
+        ui.app().play_steps(&ctx, &steps);
+        ui.settle();
+        assert!(asks(&ui));
+        check(&mut ui, "macro");
+        problems.check(named, || "which file?".into());
+        problems.finish();
+    });
+}

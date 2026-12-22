@@ -4013,7 +4013,9 @@ impl App {
         crate::file_prefs::poll(self);
 
         let mut commands = std::mem::take(&mut self.pending_commands);
-        let modal_open = !self.close_queue.is_empty() || crate::os_window::modal_open();
+        let modal_open = !self.close_queue.is_empty()
+            || crate::os_window::modal_open()
+            || self.watch.is_asking();
         // Ctrl+Shift+P opens the command palette, as in VS Code (unless
         // Title Bar > Command Palette > Disable: the key is then free for
         // the Shortcut Mapper, Macro > Playback as in Notepad++).
