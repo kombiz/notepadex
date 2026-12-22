@@ -14,6 +14,9 @@ export CARGO_TERM_COLOR=never NEXTEST_HIDE_PROGRESS_BAR=1
 if [ ! -O "$CARGO_TARGET_DIR" ]; then
   sudo chown -R "$(id -u):$(id -g)" "$CARGO_TARGET_DIR" "$CARGO_HOME" || exit 1
 fi
+# The files arrive with old times. Cargo would take the crates of this
+# repository for the ones compiled in the image, and test those instead.
+find . -type f -exec touch {} + || exit 1
 mkdir -p artifacts/shots
 export NEX_SHOTS="$PWD/artifacts/shots"
 
