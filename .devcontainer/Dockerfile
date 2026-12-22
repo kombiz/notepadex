@@ -20,6 +20,8 @@ RUN curl -fsSLo /tmp/nextest.tgz https://github.com/nextest-rs/nextest/releases/
 # Compile the dependencies once, from a fixed upstream commit. The layers are
 # cached: a run then builds only the crates of this repository. Move SEED when
 # Cargo.lock has drifted far from it. The flags must match verify.sh.
+# Never build it in the folder of the run: the copy there has old file times,
+# and Cargo would take changed files for the ones compiled here.
 ENV SEED=8d2aaf151d6895723414ea104c944da611ac866b
 ENV CARGO_TARGET_DIR=/opt/target CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 RUN export PATH=/usr/local/cargo/bin:$PATH \
@@ -30,5 +32,4 @@ RUN export PATH=/usr/local/cargo/bin:$PATH && cd /opt/seed \
  && cargo test --workspace --all-targets --locked --no-run
 RUN export PATH=/usr/local/cargo/bin:$PATH && cd /opt/seed \
  && cargo clippy --workspace --all-targets --locked \
- && cd / && rm -rf /opt/seed \
- && chmod -R a+rwX /opt/target /usr/local/cargo
+ && cd / && rm -rf /opt/seed

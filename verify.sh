@@ -9,6 +9,11 @@ export PATH="$CARGO_HOME/bin:$PATH"
 # as in the Dockerfile, or the dependencies are compiled again
 export CARGO_TARGET_DIR=/opt/target CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_TERM_COLOR=never NEXTEST_HIDE_PROGRESS_BAR=1
+# root made them in the image, E2B runs this as another user, and some build
+# scripts change the permissions of their files
+if [ ! -O "$CARGO_TARGET_DIR" ]; then
+  sudo chown -R "$(id -u):$(id -g)" "$CARGO_TARGET_DIR" "$CARGO_HOME" || exit 1
+fi
 mkdir -p artifacts/shots
 export NEX_SHOTS="$PWD/artifacts/shots"
 
