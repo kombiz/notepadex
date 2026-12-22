@@ -703,6 +703,10 @@ pub fn replace_all(app: &mut App, ctx: &egui::Context) {
 
 fn replace_in_opened(app: &mut App, ctx: &egui::Context) {
     let q = query(app);
+    if q.regex().is_err() {
+        app.notify(ctx, "Replace in Opened Files: Invalid Regular Expression");
+        return;
+    }
     let with = app.dialogs.find.text("IDREPLACEWITH").to_string();
     let mut total = 0;
     for i in 0..app.tabs.len() {
@@ -1238,6 +1242,10 @@ fn replace_in_files(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
 
 fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
     let q = query(app);
+    if q.regex().is_err() {
+        app.notify(ctx, "Replace in Files: Invalid Regular Expression");
+        return;
+    }
     let with = app.dialogs.find.text("IDREPLACEWITH").to_string();
     let mut total = 0;
     let mut changed = 0;
@@ -1252,7 +1260,10 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
     for path in files {
         // an open document is changed in the editor
         let real = real_path(path);
-        if let Some(&(i, _)) = open.iter().find(|(_, p)| *p == real) {
+        let same_name = |i: usize| app.tabs[i].doc.path.as_deref() == Some(path);
+        let found = (open.iter().find(|(i, _)| same_name(*i)))
+            .or_else(|| open.iter().find(|(_, p)| *p == real));
+        if let Some(&(i, _)) = found {
             let len = app.tabs[i].doc.len_chars();
             if app.tabs[i].view.read_only {
                 let text = app.tabs[i].doc.text();
