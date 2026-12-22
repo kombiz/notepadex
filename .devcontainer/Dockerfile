@@ -6,7 +6,8 @@ ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libgtk-3-dev libxkbcommon-dev libwayland-dev \
-    libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev python3 fonts-dejavu-core \
+    libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev libasound2-dev \
+    cmake python3 fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/* \
  && export PATH=/usr/local/cargo/bin:$PATH \
  && rustup component add rustfmt clippy
@@ -16,15 +17,18 @@ RUN curl -fsSLo /tmp/nextest.tgz https://github.com/nextest-rs/nextest/releases/
  && tar -xzf /tmp/nextest.tgz -C /usr/local/cargo/bin \
  && rm /tmp/nextest.tgz
 
-# Compile the dependencies once, from a fixed upstream commit. The layer is
+# Compile the dependencies once, from a fixed upstream commit. The layers are
 # cached: a run then builds only the crates of this repository. Move SEED when
 # Cargo.lock has drifted far from it. The flags must match verify.sh.
-RUN SEED=8d2aaf151d6895723414ea104c944da611ac866b \
- && export PATH=/usr/local/cargo/bin:$PATH \
- && export CARGO_TARGET_DIR=/opt/target CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 \
+ENV SEED=8d2aaf151d6895723414ea104c944da611ac866b
+ENV CARGO_TARGET_DIR=/opt/target CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+RUN export PATH=/usr/local/cargo/bin:$PATH \
  && git init -q /opt/seed && cd /opt/seed \
  && git fetch -q --depth 1 https://github.com/iairu/notepadex.git "$SEED" && git checkout -q FETCH_HEAD \
- && cargo test --workspace --all-targets --locked --no-run \
+ && cargo fetch --locked
+RUN export PATH=/usr/local/cargo/bin:$PATH && cd /opt/seed \
+ && cargo test --workspace --all-targets --locked --no-run
+RUN export PATH=/usr/local/cargo/bin:$PATH && cd /opt/seed \
  && cargo clippy --workspace --all-targets --locked \
  && cd / && rm -rf /opt/seed \
  && chmod -R a+rwX /opt/target /usr/local/cargo
