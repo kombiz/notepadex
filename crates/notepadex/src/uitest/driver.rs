@@ -220,13 +220,10 @@ impl Drop for Ui {
         let picture = self.picture();
         let [w, h] = picture.size.map(|n| n as u32);
         let path = PathBuf::from(dir).join(format!("{}.png", test.replace("::", "-")));
-        image::save_buffer(
-            path,
-            picture.px.as_flattened(),
-            w,
-            h,
-            image::ColorType::Rgba8,
-        )
-        .unwrap();
+        let px = picture.px.as_flattened();
+        // no panic: the test may be failing already
+        if let Err(e) = image::save_buffer(&path, px, w, h, image::ColorType::Rgba8) {
+            eprintln!("no picture {}: {e}", path.display());
+        }
     }
 }

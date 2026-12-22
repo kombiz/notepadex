@@ -31,4 +31,7 @@ step "Tests" cargo nextest run --config-file .devcontainer/nextest.toml --profil
   --workspace --all-targets --locked --status-level fail --final-status-level fail
 step "Report" python3 .devcontainer/report.py artifacts
 step "Clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+# the web app; the C headers of the grammars, as in upstream's CI
+export CFLAGS_wasm32_unknown_unknown="-I$PWD/crates/nex-syntax/wasm/include"
+step "Clippy (web app)" cargo clippy -p notepadex --target wasm32-unknown-unknown --locked -- -D warnings
 exit "$failed"
