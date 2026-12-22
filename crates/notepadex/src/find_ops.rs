@@ -11,7 +11,6 @@ use crate::resources::cmd::*;
 use crate::scroll_menu::ResponseExt as _;
 use crate::search_ops::FIND_MARK_STYLE;
 use egui::{Color32, FontId, Sense, Stroke, Ui};
-use nex_core::Encoding;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -1212,6 +1211,16 @@ fn search_in_browser(app: &mut App, ctx: &egui::Context, q: Query, files: Vec<Pa
     );
 }
 
+/// Whether saving a file with a UTF-16 mark would lose bytes that are not
+/// UTF-16 text, such as half a character at its end.
+fn is_broken_utf16(bytes: &[u8]) -> bool {
+    let marked = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    marked && {
+        let (text, encoding) = nex_core::decode(bytes);
+        nex_core::encode(&text, encoding) != bytes
+    }
+}
+
 /// Replace in Files, with the files at hand (the web app reads them first).
 fn replace_in_files(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
     let (files, ctx) = (files.to_vec(), ctx.clone());
@@ -1225,6 +1234,7 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
     let with = app.dialogs.find.text("IDREPLACEWITH").to_string();
     let mut total = 0;
     let mut changed = 0;
+    let mut failed: Vec<String> = Vec::new();
     for path in files {
         // an open document is changed in the editor
         if let Some(i) = app
@@ -1245,28 +1255,32 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
             continue;
         }
         let (text, encoding) = nex_core::decode(&bytes);
-        // broken UTF-16 would lose what cannot be decoded
-        if matches!(encoding, Encoding::Utf16LeBom | Encoding::Utf16BeBom)
-            && nex_core::encode(&text, encoding) != bytes
-        {
-            continue;
-        }
         let len = text.chars().count();
         if let Ok((new, n)) = replace_in(&q, &with, &text, 0, len) {
-            if n > 0
+            if n == 0 {
+                continue;
+            }
+            if !is_broken_utf16(&bytes)
                 && nex_core::safe_write::write_quick(path, nex_core::encode(&new, encoding)).is_ok()
             {
                 total += n;
                 changed += 1;
+            } else {
+                failed.push(path.display().to_string());
             }
         }
     }
     app.notify(
         ctx,
         format!(
-            "Replace in Files: {total} occurrence{} replaced in {changed} file{}",
+            "Replace in Files: {total} occurrence{} replaced in {changed} file{}{}",
             if total == 1 { " was" } else { "s were" },
-            if changed == 1 { "" } else { "s" }
+            if changed == 1 { "" } else { "s" },
+            if failed.is_empty() {
+                String::new()
+            } else {
+                format!("; not changed: {}", failed.join(", "))
+            }
         ),
     );
 }
@@ -1711,6 +1725,9 @@ fn save_edited(app: &mut App, ctx: &egui::Context, k: usize) {
             },
             None => {
                 let ok = info.path.as_deref().is_some_and(|p| {
+                    if nex_core::fs::read(p).is_ok_and(|b| is_broken_utf16(&b)) {
+                        return false;
+                    }
                     nex_core::Document::load(p).is_ok_and(|mut doc| {
                         // the excerpts follow the file only once it is written
                         let before = mb.clone();
@@ -2942,6 +2959,7 @@ x",
 
     #[test]
     fn searches_utf16_files_but_not_binary_ones() {
+        use nex_core::Encoding;
         for encoding in [Encoding::Utf16LeBom, Encoding::Utf16BeBom] {
             let bytes = nex_core::encode("one naïve line", encoding);
             assert_eq!(text_of(&bytes).as_deref(), Some("one naïve line"));

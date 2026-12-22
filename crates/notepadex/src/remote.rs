@@ -735,7 +735,8 @@ fn rel_of(p: &Path) -> Option<String> {
 /// The command that sends the files named on its input, in a tar
 /// archive: for a plain search only those `grep` finds the text in
 /// (a file of another encoding may hold other letters where `grep` does
-/// not see them, so only text all in ASCII is narrowed).
+/// not see them, so only text all in ASCII is narrowed). That leaves out
+/// UTF-16 files, where even ASCII letters are two bytes.
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_script(dir: &str, q: &crate::find::Query) -> String {
     use crate::find::Mode;

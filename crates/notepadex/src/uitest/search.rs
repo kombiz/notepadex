@@ -2,16 +2,20 @@
 
 use super::driver::Ui;
 use super::{isolated, work_dir};
+use crate::find_ops::{show_results_editable, FileHits, Hit};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use nex_core::Encoding;
 
-/// Ctrl+Shift, as egui reports it: "command" on every system but macOS.
-const CTRL_SHIFT: Modifiers = Modifiers {
+/// Ctrl, as egui reports it: "command" on every system but macOS.
+const CTRL: Modifiers = Modifiers {
     ctrl: true,
     command: true,
-    shift: true,
     ..Modifiers::NONE
+};
+const CTRL_SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..CTRL
 };
 
 fn click(ui: &mut Ui, label: &str) {
@@ -70,6 +74,12 @@ fn utf16_files() {
         ui.key(CTRL_SHIFT, Key::F);
         click(&mut ui, "Replace in Files");
         click(&mut ui, "Yes");
+        let done = ui.message().unwrap_or_default();
+        assert!(
+            done.contains("3 occurrences were replaced in 3 files; not changed: "),
+            "{done}"
+        );
+        assert!(done.ends_with("broken.txt"), "{done}");
         for (name, encoding) in encodings {
             assert_eq!(
                 std::fs::read(dir.join(name)).unwrap(),
@@ -79,5 +89,46 @@ fn utf16_files() {
         }
         assert_eq!(std::fs::read(dir.join("binary.bin")).unwrap(), binary);
         assert_eq!(std::fs::read(dir.join("broken.txt")).unwrap(), broken);
+    });
+}
+
+/// "Edit search results" does not save a broken UTF-16 file without the
+/// bytes it could not show.
+#[test]
+fn broken_utf16_in_editable_results() {
+    isolated("search::broken_utf16_in_editable_results", || {
+        let path = work_dir().join("broken.txt");
+        let mut broken = nex_core::encode("apple", Encoding::Utf16LeBom);
+        broken.push(b'x');
+        std::fs::write(&path, &broken).unwrap();
+
+        let mut ui = Ui::sized(false, &[], egui::vec2(1400.0, 900.0));
+        let hit = Hit {
+            line: 0,
+            cols: (0, 5),
+            text: "apple".into(),
+            more: Vec::new(),
+        };
+        let file = FileHits {
+            name: "broken.txt".into(),
+            path: Some(path.clone()),
+            tab: None,
+            hits: vec![hit],
+            collapsed: false,
+            notes: Vec::new(),
+        };
+        show_results_editable(ui.app(), "Results".into(), vec![file]);
+        ui.settle();
+        let excerpt = ui
+            .seen()
+            .into_iter()
+            .find(|s| s.value.starts_with("apple"))
+            .expect("no excerpt");
+        ui.click_at(excerpt.rect.left_center() + egui::vec2(2.0, 0.0));
+        ui.type_text("pine");
+        ui.key(CTRL, Key::S);
+        let done = ui.message().unwrap_or_default();
+        assert!(done.contains("Saved 0 files; not saved"), "{done}");
+        assert_eq!(std::fs::read(&path).unwrap(), broken);
     });
 }
