@@ -249,8 +249,8 @@ fn snapshot_tabs(app: &App) -> (Vec<(usize, TabState)>, usize) {
                 clone_of,
                 read_only: app
                     .logs
-                    .own_read_only(t.id)
-                    .unwrap_or(t.view.read_only && !t.view.monitoring),
+                    .own_read_only(app.tabs[d].id)
+                    .unwrap_or(app.tabs[d].view.read_only && !app.tabs[d].view.monitoring),
                 pinned: t.pinned,
                 colour: t.colour,
                 rtl: t.view.rtl,
