@@ -451,6 +451,7 @@ impl Dialogs {
 
         let mut find = DialogState::default();
         find.set_checked("IDWRAP", true);
+        find.set_checked("IDC_CONFIRMREPLACEOPENDOCS", true);
 
         let about = [About::NotepadEx, About::NotepadPlusPlus, About::Zed].map(about_dialog);
 

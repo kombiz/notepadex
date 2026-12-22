@@ -616,6 +616,13 @@ pub fn replace_current(app: &mut App, ctx: &egui::Context) {
     if q.text.is_empty() {
         return;
     }
+    if app.tab().view.read_only {
+        app.notify(
+            ctx,
+            "Replace: Cannot replace text. The current document is read only.",
+        );
+        return;
+    }
     let with = app.dialogs.find.text("IDREPLACEWITH").to_string();
     let stop = app.dialogs.find.checked("IDC_REPLACEANDSTOP");
     let doc = app.doc();
@@ -1243,6 +1250,13 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
             .position(|t| t.doc.path.as_deref() == Some(path) && !t.split.shadow)
         {
             let len = app.tabs[i].doc.len_chars();
+            if app.tabs[i].view.read_only {
+                let text = app.tabs[i].doc.text();
+                if find_chars(&q, &text, 0, len).is_ok_and(|found| !found.is_empty()) {
+                    failed.push(path.display().to_string());
+                }
+                continue;
+            }
             let n = replace_all_in(app, i, &q, &with, 0, len).unwrap_or(0);
             total += n;
             changed += usize::from(n > 0);
@@ -1301,9 +1315,9 @@ pub fn dialog_button(app: &mut App, ctx: &egui::Context, id: &str) -> bool {
         "IDC_FINDALL_OPENEDFILES" => find_all(app, ctx, true),
         "IDC_REPLACE_OPENEDFILES" => {
             if app.dialogs.find.checked("IDC_CONFIRMREPLACEOPENDOCS") {
-                replace_in_opened(app, ctx);
-            } else {
                 app.find_results.confirm = Some(Confirm::ReplaceInOpened);
+            } else {
+                replace_in_opened(app, ctx);
             }
         }
         "IDD_FINDREPLACE_SWAP_BUTTON" => {
