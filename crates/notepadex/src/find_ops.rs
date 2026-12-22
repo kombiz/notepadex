@@ -616,6 +616,13 @@ pub fn replace_current(app: &mut App, ctx: &egui::Context) {
     if q.text.is_empty() {
         return;
     }
+    if app.tab().view.read_only {
+        app.notify(
+            ctx,
+            "Replace: Cannot replace text. The current document is read only.",
+        );
+        return;
+    }
     let with = app.dialogs.find.text("IDREPLACEWITH").to_string();
     let stop = app.dialogs.find.checked("IDC_REPLACEANDSTOP");
     let doc = app.doc();
@@ -1235,14 +1242,25 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
     let mut total = 0;
     let mut changed = 0;
     let mut failed: Vec<String> = Vec::new();
+    let mut read_only: Vec<String> = Vec::new();
+    // Save As and sessions keep the path as it was given
+    let real_path = |p: &Path| nex_core::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let open: Vec<(usize, PathBuf)> = (app.tabs.iter().enumerate())
+        .filter(|(_, t)| !t.split.shadow)
+        .filter_map(|(i, t)| Some((i, real_path(t.doc.path.as_deref()?))))
+        .collect();
     for path in files {
         // an open document is changed in the editor
-        if let Some(i) = app
-            .tabs
-            .iter()
-            .position(|t| t.doc.path.as_deref() == Some(path) && !t.split.shadow)
-        {
+        let real = real_path(path);
+        if let Some(&(i, _)) = open.iter().find(|(_, p)| *p == real) {
             let len = app.tabs[i].doc.len_chars();
+            if app.tabs[i].view.read_only {
+                let text = app.tabs[i].doc.text();
+                if find_chars(&q, &text, 0, len).is_ok_and(|found| !found.is_empty()) {
+                    read_only.push(path.display().to_string());
+                }
+                continue;
+            }
             let n = replace_all_in(app, i, &q, &with, 0, len).unwrap_or(0);
             total += n;
             changed += usize::from(n > 0);
@@ -1270,17 +1288,18 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
             }
         }
     }
+    let mut left = String::new();
+    for (why, files) in [("read only", read_only), ("not saved", failed)] {
+        if !files.is_empty() {
+            left += &format!("; {why}: {}", files.join(", "));
+        }
+    }
     app.notify(
         ctx,
         format!(
-            "Replace in Files: {total} occurrence{} replaced in {changed} file{}{}",
+            "Replace in Files: {total} occurrence{} replaced in {changed} file{}{left}",
             if total == 1 { " was" } else { "s were" },
             if changed == 1 { "" } else { "s" },
-            if failed.is_empty() {
-                String::new()
-            } else {
-                format!("; not saved: {}", failed.join(", "))
-            }
         ),
     );
 }
@@ -1300,10 +1319,13 @@ pub fn dialog_button(app: &mut App, ctx: &egui::Context, id: &str) -> bool {
         "IDC_FINDALL_CURRENTFILE" => find_all(app, ctx, false),
         "IDC_FINDALL_OPENEDFILES" => find_all(app, ctx, true),
         "IDC_REPLACE_OPENEDFILES" => {
+            if query(app).text.is_empty() {
+                return true;
+            }
             if app.dialogs.find.checked("IDC_CONFIRMREPLACEOPENDOCS") {
-                replace_in_opened(app, ctx);
-            } else {
                 app.find_results.confirm = Some(Confirm::ReplaceInOpened);
+            } else {
+                replace_in_opened(app, ctx);
             }
         }
         "IDD_FINDREPLACE_SWAP_BUTTON" => {

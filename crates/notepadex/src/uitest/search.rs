@@ -137,3 +137,93 @@ fn broken_utf16_in_editable_results() {
         }
     });
 }
+
+/// Replace leaves read-only documents alone, one match at a time and in
+/// Replace in Files.
+#[test]
+fn replace_and_read_only() {
+    isolated("search::replace_and_read_only", || {
+        let dir = work_dir();
+        let path = dir.join("locked.txt");
+        std::fs::write(&path, "apple apple").unwrap();
+        let mut ui = Ui::sized(
+            false,
+            std::slice::from_ref(&path),
+            egui::vec2(1400.0, 900.0),
+        );
+        ui.app().tab().view.read_only = true;
+        ui.key(CTRL, Key::H);
+        let find = &mut ui.app().dialogs.find;
+        find.set_text("IDFINDWHAT", "apple");
+        find.set_text("IDREPLACEWITH", "pear");
+        ui.app().doc().select(0, 5);
+        ui.settle();
+        click(&mut ui, "Replace");
+        assert_eq!(ui.text(), "apple apple");
+        let done = ui.message().unwrap_or_default();
+        assert!(done.contains("read only"), "{done}");
+
+        // the folder of the open document and the one searched, each named
+        // straight and by a detour (as Save As and sessions leave it)
+        let detour = dir.join("..").join("work");
+        for (open, folder) in [
+            (&dir, &dir),
+            (&dir, &detour),
+            (&detour, &dir),
+            (&detour, &detour),
+        ] {
+            ui.app().doc().path = Some(open.join("locked.txt"));
+            let find = &mut ui.app().dialogs.find;
+            find.set_text("IDD_FINDINFILES_DIR_COMBO", folder.display().to_string());
+            ui.key(CTRL_SHIFT, Key::F);
+            click(&mut ui, "Replace in Files");
+            click(&mut ui, "Yes");
+            let done = ui.message().unwrap_or_default();
+            assert!(done.contains("in 0 files; read only: "), "{done}");
+            assert_eq!(ui.text(), "apple apple");
+            assert_eq!(std::fs::read(&path).unwrap(), b"apple apple");
+        }
+    });
+}
+
+/// The box beside "Replace All in All Opened Documents" asks first, and is
+/// ticked at the start.
+#[test]
+fn replace_in_opened_documents_asks() {
+    isolated("search::replace_in_opened_documents_asks", || {
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple apple").unwrap();
+        let mut ui = Ui::sized(false, &[path], egui::vec2(1400.0, 900.0));
+        ui.key(CTRL, Key::H);
+        let find = &mut ui.app().dialogs.find;
+        find.set_text("IDFINDWHAT", "apple");
+        find.set_text("IDREPLACEWITH", "pear");
+        ui.settle();
+        let all = |ui: &mut Ui| {
+            let button = ui
+                .seen()
+                .into_iter()
+                .find(|s| s.role == Role::Button && s.label.starts_with("Replace All in"))
+                .expect("no Replace All in All Opened Documents");
+            ui.click_at(button.rect.center());
+        };
+        all(&mut ui);
+        assert_eq!(ui.text(), "apple apple", "it did not ask");
+        click(&mut ui, "No");
+        assert_eq!(ui.text(), "apple apple");
+        all(&mut ui);
+        click(&mut ui, "Yes");
+        assert_eq!(ui.text(), "pear pear");
+
+        ui.app().doc().undo();
+        let find = &mut ui.app().dialogs.find;
+        find.set_checked("IDC_CONFIRMREPLACEOPENDOCS", false);
+        all(&mut ui);
+        assert_eq!(ui.text(), "pear pear", "it asked");
+
+        // nothing to find: nothing between all the characters either
+        ui.app().dialogs.find.set_text("IDFINDWHAT", "");
+        all(&mut ui);
+        assert_eq!(ui.text(), "pear pear");
+    });
+}
