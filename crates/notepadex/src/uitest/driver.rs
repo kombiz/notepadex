@@ -209,3 +209,21 @@ impl Ui {
         raster::draw(&meshes, &self.textures, size, ppp, [0, 0, 0, 255])
     }
 }
+
+/// Fork only: the last screen of each test, for the reviewers (verify.sh).
+impl Drop for Ui {
+    fn drop(&mut self) {
+        let (Some(dir), Ok(test)) = (std::env::var_os("NEX_SHOTS"), std::env::var(super::CHILD))
+        else {
+            return;
+        };
+        let picture = self.picture();
+        let [w, h] = picture.size.map(|n| n as u32);
+        let path = PathBuf::from(dir).join(format!("{}.png", test.replace("::", "-")));
+        let px = picture.px.as_flattened();
+        // no panic: the test may be failing already
+        if let Err(e) = image::save_buffer(&path, px, w, h, image::ColorType::Rgba8) {
+            eprintln!("no picture {}: {e}", path.display());
+        }
+    }
+}

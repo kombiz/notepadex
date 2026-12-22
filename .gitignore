@@ -16,3 +16,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Results of verify.sh (fork only)
+/artifacts/
