@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Tests a fix branch in the sandbox: fork/main with the branch merged in.
+#   .devcontainer/verify-branch <branch> [e2b|docker]
+# BASE=<commit> tests it on something other than fork/main.
+# The merge stays in its own worktree, so that `verify-run publish` can use it.
+set -euo pipefail
+branch=${1:?usage: verify-branch <branch> [e2b|docker]}
+backend=${2:-e2b}
+base=${BASE:-fork/main}
+root=$(git rev-parse --path-format=absolute --git-common-dir)
+head=$(git rev-parse --verify "$branch^{commit}")
+work="$HOME/.cache/agent-tmp/notepadex-verify/${head:0:12}-$(date -u +%Y%m%dT%H%M%SZ)/notepadex"
+git --git-dir="$root" worktree add -q --detach "$work" "$base"
+git -C "$work" merge -q --no-ff -m "Verify $branch at $head" "$head"
+echo "testing $branch at $head on $base, in $work"
+exec "$HOME/.local/share/factory/pins/verify-run/tools/verify-run/run" \
+  --backend "$backend" --size large "$work"

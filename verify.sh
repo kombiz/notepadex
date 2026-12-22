@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# What a change must pass before it is merged or sent upstream (fork only; see
+# AGENTS.md). Runs in the sandbox of .devcontainer/Dockerfile. No arguments.
+set -uo pipefail
+cd "$(dirname "$0")" || exit 1
+
+export CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup
+export PATH="$CARGO_HOME/bin:$PATH"
+# as in the Dockerfile, or the dependencies are compiled again
+export CARGO_TARGET_DIR=/opt/target CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+export CARGO_TERM_COLOR=never NEXTEST_HIDE_PROGRESS_BAR=1
+mkdir -p artifacts/shots
+export NEX_SHOTS="$PWD/artifacts/shots"
+
+failed=0
+step() {
+  echo "=== $1"
+  shift
+  "$@" || { echo "=== FAILED: $*"; failed=1; }
+}
+step "Formatting" cargo fmt --all -- --check
+step "Tests" cargo nextest run --config-file .devcontainer/nextest.toml --profile verify \
+  --workspace --all-targets --locked --status-level fail --final-status-level fail
+step "Report" python3 .devcontainer/report.py artifacts
+step "Clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+exit "$failed"
