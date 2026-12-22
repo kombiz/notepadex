@@ -227,3 +227,93 @@ fn replace_in_opened_documents_asks() {
         assert_eq!(ui.text(), "pear pear");
     });
 }
+
+/// A file open in two tabs by two names of its folder: the one named as
+/// the file that was found counts.
+#[test]
+fn replace_takes_the_tab_named_so() {
+    isolated("search::replace_takes_the_tab_named_so", || {
+        let dir = work_dir();
+        let path = dir.join("text.txt");
+        std::fs::write(&path, "apple").unwrap();
+        std::fs::write(dir.join("other.txt"), "apple").unwrap();
+        let files = [dir.join("other.txt"), path.clone()];
+        let mut ui = Ui::sized(false, &files, egui::vec2(1400.0, 900.0));
+        let detour = dir.join("..").join("work").join("text.txt");
+        ui.app().tabs[0].doc.path = Some(detour);
+        ui.app().tabs[1].view.read_only = true;
+        let find = &mut ui.app().dialogs.find;
+        find.set_text("IDFINDWHAT", "apple");
+        find.set_text("IDREPLACEWITH", "pear");
+        find.set_text("IDD_FINDINFILES_DIR_COMBO", dir.display().to_string());
+        find.set_text("IDD_FINDINFILES_FILTERS_COMBO", "text.txt");
+        ui.key(CTRL_SHIFT, Key::F);
+        click(&mut ui, "Replace in Files");
+        click(&mut ui, "Yes");
+        let done = ui.message().unwrap_or_default();
+        assert!(done.contains("in 0 files; read only: "), "{done}");
+        assert_eq!(ui.app().tabs[0].doc.text(), "apple");
+    });
+}
+
+/// A regular expression that is not valid is not "0 occurrences".
+#[test]
+fn replace_with_a_broken_expression() {
+    isolated("search::replace_with_a_broken_expression", || {
+        let dir = work_dir();
+        std::fs::write(dir.join("text.txt"), "apple").unwrap();
+        let mut ui = Ui::sized(false, &[], egui::vec2(1400.0, 900.0));
+        ui.key(CTRL_SHIFT, Key::F);
+        let find = &mut ui.app().dialogs.find;
+        find.set_text("IDFINDWHAT", "(");
+        find.set_text("IDREPLACEWITH", "pear");
+        find.set_text("IDD_FINDINFILES_DIR_COMBO", dir.display().to_string());
+        find.set_text("radio:IDNORMAL", "IDREGEXP");
+        ui.settle();
+        click(&mut ui, "Replace in Files");
+        click(&mut ui, "Yes");
+        let done = ui.message().unwrap_or_default();
+        assert!(done.contains("Invalid Regular Expression"), "{done}");
+        ui.key(CTRL, Key::H);
+        ui.app()
+            .dialogs
+            .find
+            .set_checked("IDC_CONFIRMREPLACEOPENDOCS", false);
+        click(&mut ui, "Replace All in All Opened Documents");
+        let done = ui.message().unwrap_or_default();
+        assert!(done.contains("Invalid Regular Expression"), "{done}");
+    });
+}
+
+/// Read-only and monitoring belong to the document, in whichever view it
+/// is, and a monitored document stays read-only.
+#[test]
+fn read_only_goes_with_the_document() {
+    use crate::resources::cmd::*;
+    isolated("search::read_only_goes_with_the_document", || {
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple").unwrap();
+        let mut ui = Ui::sized(false, &[path], egui::vec2(1400.0, 900.0));
+        let ctx = ui.h.ctx.clone();
+        let state = |ui: &mut Ui| {
+            let monitored = ui.app().tabs.iter().filter(|t| t.view.monitoring).count();
+            let view = &ui.app().tab().view;
+            (view.read_only, view.monitoring, monitored)
+        };
+        ui.app().run_command(&ctx, IDM_VIEW_MONITORING);
+        ui.app().run_command(&ctx, IDM_EDIT_TOGGLEREADONLY);
+        assert_eq!(state(&mut ui), (true, true, 1), "switched off");
+        // there and back
+        for _ in 0..2 {
+            ui.app().run_command(&ctx, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+            ui.settle();
+            assert_eq!(state(&mut ui), (true, true, 1));
+        }
+        ui.app().run_command(&ctx, IDM_VIEW_MONITORING);
+        ui.app().run_command(&ctx, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+        assert_eq!(state(&mut ui), (false, false, 0));
+        ui.app().run_command(&ctx, IDM_EDIT_TOGGLEREADONLY);
+        ui.app().run_command(&ctx, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+        assert_eq!(state(&mut ui), (true, false, 0));
+    });
+}
