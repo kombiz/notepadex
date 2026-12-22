@@ -4,6 +4,7 @@
 
 use super::driver::Ui;
 use super::{isolated, work_dir};
+use crate::multiwindow::{receive_tab, TabPayload};
 use crate::resources::cmd::*;
 use egui::{Key, Modifiers};
 
@@ -146,5 +147,59 @@ fn a_clone_in_the_session_and_the_watch() {
         assert_eq!(read_only(&mut ui), 0);
         ui.app().run_command(&ctx, IDM_EDIT_TOGGLEREADONLY);
         assert_eq!(read_only(&mut ui), 2, "set in the clone");
+    });
+}
+
+/// A tab with unsaved changes comes from another window, and its file is
+/// open here in two views: both show what came.
+#[test]
+fn a_tab_from_another_window_onto_a_clone() {
+    isolated("clones::a_tab_from_another_window_onto_a_clone", || {
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple").unwrap();
+        let mut ui = Ui::sized(
+            false,
+            std::slice::from_ref(&path),
+            egui::vec2(1400.0, 900.0),
+        );
+        let ctx = ui.h.ctx.clone();
+        let first = ui.app().tab().id;
+        ui.app().run_command(&ctx, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+        for used in 0..2 {
+            // with the document in the second tab, and in the first
+            ui.app().activate(1 - used);
+            let mut came = TabPayload::from_tab(ui.app().tab());
+            came.text = format!("pear {used}");
+            came.dirty = true;
+            ui.app().tab().doc.mark_clean();
+            ui.app().run_command(&ctx, IDM_VIEW_MONITORING);
+            receive_tab(ui.app(), came, None);
+            ui.settle();
+            let shown: Vec<String> = (0..ui.app().tabs.len())
+                .map(|i| {
+                    ui.app().activate(i);
+                    ui.text()
+                })
+                .collect();
+            assert_eq!(shown, vec![format!("pear {used}"); 2]);
+            assert!(ui.app().doc().is_dirty());
+            assert!(!ui.app().tab().view.monitoring && !ui.app().tab().view.read_only);
+        }
+        assert!(ui.app().tabs.iter().any(|t| t.id == first));
+    });
+}
+
+/// What goes to another window is the document, whichever tab is dragged.
+#[test]
+fn a_clone_to_another_window() {
+    isolated("clones::a_clone_to_another_window", || {
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple").unwrap();
+        let mut ui = Ui::sized(false, &[path], egui::vec2(1400.0, 900.0));
+        let ctx = ui.h.ctx.clone();
+        ui.app().run_command(&ctx, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+        for i in 0..2 {
+            assert_eq!(TabPayload::of(ui.app(), i).text, "apple", "tab {i}");
+        }
     });
 }

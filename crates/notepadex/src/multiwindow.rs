@@ -78,6 +78,11 @@ fn eol_from(name: &str) -> Eol {
 }
 
 impl TabPayload {
+    /// Tab `index`, with its document: its clone may have that.
+    pub fn of(app: &App, index: usize) -> Self {
+        Self::from_tab(&app.tabs[crate::views::document_index(app, index)])
+    }
+
     pub fn from_tab(tab: &Tab) -> Self {
         let doc = &tab.doc;
         TabPayload {
@@ -189,15 +194,22 @@ pub fn receive_tab(app: &mut App, payload: TabPayload, index: Option<usize>) {
         if let Some(i) = app
             .tabs
             .iter()
-            .position(|t| t.doc.path.as_ref() == Some(path))
+            .position(|t| t.doc.path.as_ref() == Some(path) && !t.split.shadow)
         {
             if !payload.dirty || app.tabs[i].doc.is_dirty() {
                 app.activate(i);
                 return;
             }
-            // ours is clean, the arriving one has changes: it wins
-            app.tabs.remove(i);
-            app.active = app.active.min(app.tabs.len().saturating_sub(1));
+            // ours is clean, the arriving one has changes: it wins, in the
+            // same tab, so that a clone still goes with it
+            let tab = &mut app.tabs[i];
+            tab.doc = payload.into_document().0;
+            tab.view.layout = None;
+            // following the file would undo the changes
+            tab.view.monitoring = false;
+            tab.view.read_only = false;
+            app.activate(i);
+            return;
         }
     }
     let (doc, mut untitled) = payload.into_document();
@@ -651,7 +663,7 @@ mod native {
         if stays(app, ctx, index) {
             return;
         }
-        let payload = TabPayload::from_tab(&app.tabs[index]);
+        let payload = TabPayload::of(app, index);
         // onto another NotepadEX window?
         let others = others(&app.windows.dir);
         if let Some(target) = window_at(&others, screen) {
@@ -705,9 +717,8 @@ mod native {
         if index >= app.tabs.len() || stays(app, ctx, index) {
             return;
         }
-        let tab = &app.tabs[index];
-        let id = tab.id;
-        let mut payload = TabPayload::from_tab(tab);
+        let id = app.tabs[index].id;
+        let mut payload = TabPayload::of(app, index);
         if keep {
             // a second copy of a file: from the disk, as Notepad++ does
             if let Some(path) = payload.path.clone() {
