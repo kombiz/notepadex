@@ -197,7 +197,9 @@ pub fn receive_tab(app: &mut App, mut payload: TabPayload, index: Option<usize>)
         if let Some(i) = app.tabs.iter().position(holder) {
             let ours = TabPayload::of(app, i);
             let what = |p: &TabPayload| (p.text.clone(), p.encoding, p.eol);
-            if !payload.dirty || (ours.dirty && what(&ours) == what(&payload)) {
+            // (the text of a file held on demand is not in ours)
+            let same = !app.tabs[i].doc.is_outside() && what(&ours) == what(&payload);
+            if !payload.dirty || (ours.dirty && same) {
                 app.activate(i);
                 return;
             }
@@ -215,10 +217,15 @@ pub fn receive_tab(app: &mut App, mut payload: TabPayload, index: Option<usize>)
             }
             // ours is unchanged, the arriving one is not: ours gives way, in
             // both views
-            let gives_way = |t: &&Tab| here(t) && !t.doc.is_dirty() && !ours.dirty;
-            while let Some(id) = app.tabs.iter().find(gives_way).map(|t| t.id) {
-                app.remove_tab(id);
+            let gives_way = |app: &App, j: usize| {
+                let doc = &app.tabs[crate::views::document_index(app, j)].doc;
+                here(&app.tabs[j]) && !doc.is_dirty() && !ours.dirty
+            };
+            while let Some(j) = (0..app.tabs.len()).find(|j| gives_way(app, *j)) {
+                app.remove_tab(app.tabs[j].id);
             }
+            // (closing them put the file among the recent ones)
+            crate::file_prefs::opened(app, &path);
         }
     }
     let (doc, mut untitled) = payload.into_document();

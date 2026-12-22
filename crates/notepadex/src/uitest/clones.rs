@@ -212,3 +212,44 @@ fn a_tab_from_another_window_onto_a_clone() {
         assert_eq!(all(&mut ui), both);
     });
 }
+
+/// Tabs that come from another window where "unchanged" and "the same" are
+/// not what they seem.
+#[test]
+fn a_tab_from_another_window_onto_odd_ones() {
+    isolated("clones::a_tab_from_another_window_onto_odd_ones", || {
+        let dir = work_dir();
+        let files = [dir.join("text.txt"), dir.join("other.txt")];
+        for file in &files {
+            std::fs::write(file, "apple").unwrap();
+        }
+        let mut ui = Ui::sized(false, &files, egui::vec2(1400.0, 900.0));
+        let ctx = ui.h.ctx.clone();
+        // the same file in two tabs, the second one changed and cloned
+        ui.app().activate(1);
+        ui.app().doc().path = Some(files[0].clone());
+        ui.app().doc().replace_range(0, 0, "our ");
+        ui.app().run_command(&ctx, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+        let mut came = TabPayload::from_tab(&ui.app().tabs[0]);
+        came.dirty = true;
+        came.text = "pear".into();
+        receive_tab(ui.app(), came.clone(), None);
+        let clones = |ui: &mut Ui| {
+            ui.app()
+                .tabs
+                .iter()
+                .filter(|t| t.split.twin.is_some())
+                .count()
+        };
+        assert_eq!((clones(&mut ui), ui.app().tabs.len()), (2, 3));
+
+        // held on demand and changed: its text only seems to be empty
+        let mut ui = Ui::sized(false, &files[..1], egui::vec2(1400.0, 900.0));
+        ui.app().tab().doc = nex_core::Document::outside(&files[0]);
+        ui.app().doc().mark_dirty();
+        let doc = ui.app().doc();
+        (came.encoding, came.eol, came.text) = (doc.encoding, doc.eol, String::new());
+        receive_tab(ui.app(), came, None);
+        assert_eq!(ui.app().tabs.len(), 2);
+    });
+}
