@@ -610,6 +610,14 @@ fn encoding_loses_no_characters() {
             check(text, &mut typed(text), "UTF-8", (text, Ansi, true));
         }
 
+        // the mark of UTF-8 as typed text: there, back, and out of a
+        // character set
+        let mut ui = typed("ï»¿A");
+        check("typed mark", &mut ui, "UTF-8", ("\u{feff}A", Utf8, true));
+        check("typed mark", &mut ui, "ANSI", ("ï»¿A", Ansi, true));
+        ui.app().doc().encoding = CodePage(1252);
+        check("typed mark", &mut ui, "UTF-8", ("\u{feff}A", Utf8, true));
+
         // the text of a password-protected file, not what is on the disk
         let mut ui = file("secret.txt", "é".as_bytes());
         let lock = nex_core::Encryption::new("password", true);
@@ -629,7 +637,8 @@ fn encoding_loses_no_characters() {
         let got = encoding_state(&mut ui).0;
         let mut ui = file("read-only.txt", "é".as_bytes());
         ui.app().tab().view.read_only = true;
-        check("read-only", &mut ui, "ANSI", ("Ã©", Ansi, false));
+        check("read-only", &mut ui, "ANSI", ("é", Utf8, false));
+        check("read-only", &mut ui, "UTF-8-BOM", ("é", Utf8, false));
 
         // .editorconfig names UTF-8, the file has a mark all the same
         std::fs::write(dir.join(".editorconfig"), "[marked.txt]\ncharset = utf-8\n").unwrap();

@@ -446,17 +446,8 @@ impl App {
         }
         let guard = {
             let tab = self.tab();
-            // these read the bytes another way, as Notepad++ does here too
-            let reads = matches!(
-                id,
-                IDM_FILE_RELOAD
-                    | IDM_FORMAT_ANSI
-                    | IDM_FORMAT_AS_UTF_8
-                    | IDM_FORMAT_UTF_8
-                    | IDM_FORMAT_UTF_16BE
-                    | IDM_FORMAT_UTF_16LE
-            );
-            (tab.view.read_only && !reads).then(|| (tab.id, tab.doc.revision(), tab.doc.clone()))
+            (tab.view.read_only && id != IDM_FILE_RELOAD)
+                .then(|| (tab.id, tab.doc.revision(), tab.doc.clone()))
         };
         self.run_command_inner(ctx, id);
         if let Some((tab_id, revision, doc)) = guard {
@@ -885,11 +876,11 @@ impl App {
             }
 
             // ----- Encoding ------------------------------------------------
-            IDM_FORMAT_ANSI => crate::view_ops::read_as(self, Encoding::Ansi),
-            IDM_FORMAT_AS_UTF_8 => crate::view_ops::read_as(self, Encoding::Utf8),
-            IDM_FORMAT_UTF_8 => crate::view_ops::read_as(self, Encoding::Utf8Bom),
-            IDM_FORMAT_UTF_16BE => crate::view_ops::read_as(self, Encoding::Utf16BeBom),
-            IDM_FORMAT_UTF_16LE => crate::view_ops::read_as(self, Encoding::Utf16LeBom),
+            IDM_FORMAT_ANSI => crate::view_ops::read_as(self, ctx, Encoding::Ansi),
+            IDM_FORMAT_AS_UTF_8 => crate::view_ops::read_as(self, ctx, Encoding::Utf8),
+            IDM_FORMAT_UTF_8 => crate::view_ops::read_as(self, ctx, Encoding::Utf8Bom),
+            IDM_FORMAT_UTF_16BE => crate::view_ops::read_as(self, ctx, Encoding::Utf16BeBom),
+            IDM_FORMAT_UTF_16LE => crate::view_ops::read_as(self, ctx, Encoding::Utf16LeBom),
 
             // ----- dialogs whose behaviour comes in later milestones --------
             IDM_SETTING_PREFERENCE => self.dialogs.preferences_open = true,

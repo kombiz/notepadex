@@ -339,18 +339,34 @@ fn raw_bytes(doc: &nex_core::Document) -> Vec<u8> {
 /// bytes are read again, as Notepad++ does; between the Unicode encodings
 /// only the file changes. Notepad++ keeps bytes that are no text in the new
 /// encoding. A document here cannot, so it stays as it is then.
-pub fn read_as(app: &mut App, to: Encoding) {
+pub fn read_as(app: &mut App, ctx: &egui::Context, to: Encoding) {
     const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
     let page = |e| match e {
         Encoding::Ansi => Some(nex_core::ansi_code_page()),
         Encoding::CodePage(cp) => Some(cp),
         _ => None,
     };
-    let doc = app.doc();
-    let from = doc.encoding;
-    if from == to {
+    if app.doc().encoding == to {
         return;
     }
+    if app.tab().view.read_only {
+        app.notify(ctx, "The document is read-only");
+        return;
+    }
+    // the web app: once the browser has read the file
+    #[cfg(target_arch = "wasm32")]
+    if let Some(path) = app.doc().path.clone().filter(|_| !app.doc().is_dirty()) {
+        let (tab, ctx) = (app.tab().id, ctx.clone());
+        if crate::platform::web_fs::wait_for(&path, move |app| {
+            if app.tab().id == tab {
+                read_as(app, &ctx, to);
+            }
+        }) {
+            return;
+        }
+    }
+    let doc = app.doc();
+    let from = doc.encoding;
     let clean = !doc.is_dirty();
     let old = raw_bytes(doc);
     let read_again = match (page(from), page(to)) {
@@ -365,13 +381,18 @@ pub fn read_as(app: &mut App, to: Encoding) {
         let bytes = match from {
             // Unicode text is UTF-8 in Notepad++'s memory, without a mark
             Encoding::Utf16LeBom | Encoding::Utf16BeBom => doc.text().into_bytes(),
-            Encoding::Utf8 | Encoding::Utf8Bom => {
-                old.strip_prefix(UTF8_BOM).unwrap_or(&old).to_vec()
-            }
+            // but U+FEFF may be part of the text
+            Encoding::Utf8 | Encoding::Utf8Bom => old
+                .strip_prefix(UTF8_BOM)
+                .filter(|rest| *rest == doc.text().as_bytes())
+                .unwrap_or(&old)
+                .to_vec(),
             _ => old.clone(),
         };
         // a Unicode file that was read in a character set
         let marked = matches!(from, Encoding::CodePage(_))
+            && clean
+            && doc.path.is_some()
             && [UTF8_BOM, &[0xFF, 0xFE], &[0xFE, 0xFF]]
                 .iter()
                 .any(|mark| bytes.starts_with(mark));
