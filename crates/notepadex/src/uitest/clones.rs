@@ -179,7 +179,7 @@ fn a_tab_from_another_window_onto_a_clone() {
             // an edit like any other: what is drawn follows, Undo takes it back
             assert!(ui.app().doc().revision() > before.1);
             ui.app().doc().undo();
-            assert_eq!(ui.text(), before.0);
+            assert_eq!((ui.text(), ui.app().doc().is_dirty()), (before.0, false));
             ui.app().doc().redo();
             let shown: Vec<String> = (0..ui.app().tabs.len())
                 .map(|i| {
@@ -228,13 +228,21 @@ fn a_changed_tab_onto_a_changed_document() {
         receive_tab(ui.app(), came.clone(), None);
         assert_eq!(ui.app().tabs.len(), 1);
         came.text = "theirs apple".into();
+        receive_tab(ui.app(), came.clone(), None);
+        // not changed here, but in another encoding there
+        ui.app().activate(0);
+        ui.app().doc().mark_clean();
+        came.encoding = nex_core::Encoding::Ansi;
+        // U+FEFF is text here, not a mark
+        came.text = "\u{feff}".into();
         receive_tab(ui.app(), came, None);
         ui.settle();
         let all: Vec<_> = (ui.app().tabs.iter())
-            .map(|t| (t.doc.text(), t.doc.path.clone(), t.doc.is_dirty()))
+            .map(|t| (t.name(), t.doc.text(), t.doc.is_dirty()))
             .collect();
-        let ours = ("ours apple".to_string(), Some(path.clone()), true);
-        let theirs = ("theirs apple".to_string(), None, true);
-        assert_eq!(all, [ours, theirs]);
+        let tab = |name: &str, text: &str, dirty| (name.to_string(), text.to_string(), dirty);
+        let ours = tab("text.txt", "ours apple", false);
+        let theirs = tab("text (2).txt", "theirs apple", true);
+        assert_eq!(all, [ours, theirs, tab("text (3).txt", "\u{feff}", true)]);
     });
 }

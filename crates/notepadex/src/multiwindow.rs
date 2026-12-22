@@ -100,7 +100,8 @@ impl TabPayload {
     /// The document, with its unsaved state and caret. The undo history
     /// stays behind in the window the tab came from.
     pub fn into_document(self) -> (Document, String) {
-        let mut doc = Document::from_bytes(self.text.as_bytes());
+        // with a mark, so that U+FEFF in the text is not taken for one
+        let mut doc = Document::from_bytes(format!("\u{feff}{}", self.text).as_bytes());
         doc.encoding = self.encoding;
         doc.eol = self.eol;
         doc.path = self.path;
@@ -191,38 +192,38 @@ pub fn read_tab_file(path: &std::path::Path) -> Option<TabPayload> {
 pub fn receive_tab(app: &mut App, mut payload: TabPayload, index: Option<usize>) {
     // The same file already open here: show it rather than open it twice.
     let open = |t: &Tab| t.doc.path == payload.path && !t.split.shadow;
-    let found = payload
-        .path
-        .as_ref()
-        .and_then(|_| app.tabs.iter().position(open));
-    if let Some(i) = found {
-        let full_read_only = app.cmdline.full_read_only.is_some();
+    let found = app.tabs.iter().position(open);
+    if let Some(i) = found.filter(|_| payload.path.is_some()) {
         let tab = &mut app.tabs[i];
         let changed = tab.doc.is_dirty();
-        if !payload.dirty || (changed && tab.doc.text() == payload.text) {
+        let alike = (tab.doc.encoding, tab.doc.eol) == (payload.encoding, payload.eol);
+        if !payload.dirty || (alike && tab.doc.text() == payload.text) {
             app.activate(i);
             return;
         }
-        if !changed {
+        if !changed && alike {
             // the arriving changes go into our document, as an edit: a clone
             // and all that is made from the text go with it
-            let (doc, _) = payload.into_document();
-            tab.doc.set_text(&doc.text());
-            tab.doc.encoding = doc.encoding;
-            tab.doc.eol = doc.eol;
-            tab.doc.select(doc.sel.anchor, doc.sel.caret);
-            tab.doc.mark_dirty();
+            tab.doc.set_text(&payload.text);
+            let len = tab.doc.len_chars();
+            tab.doc
+                .select(payload.anchor.min(len), payload.caret.min(len));
             // following the file would undo them
             tab.view.monitoring = false;
-            tab.view.read_only = full_read_only;
+            tab.view.read_only = app.cmdline.full_read_only.is_some();
             app.activate(i);
             return;
         }
-        // other changes in both, and the window it came from has let it go:
-        // a document of its own, not saved yet
-        let name = payload.path.take();
-        let name = name.as_deref().and_then(|p| p.file_name());
-        payload.untitled = name.unwrap_or_default().to_string_lossy().into_owned();
+        // other changes in both, or what an edit does not hold, and the
+        // window it came from has let it go: "a (2).txt", not saved yet
+        let path = payload.path.take().unwrap_or_default();
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = path.extension().unwrap_or_default().to_string_lossy();
+        let dot = if ext.is_empty() { "" } else { "." };
+        payload.untitled = (2..)
+            .map(|n| format!("{stem} ({n}){dot}{ext}"))
+            .find(|name| app.tabs.iter().all(|t| t.name() != *name))
+            .unwrap_or_default();
     }
     let (doc, mut untitled) = payload.into_document();
     if app.tabs.len() == 1
