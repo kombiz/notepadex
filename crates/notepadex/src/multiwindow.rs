@@ -78,6 +78,11 @@ fn eol_from(name: &str) -> Eol {
 }
 
 impl TabPayload {
+    /// Tab `index`, with its document: its clone may have that.
+    pub fn of(app: &App, index: usize) -> Self {
+        Self::from_tab(&app.tabs[crate::views::document_index(app, index)])
+    }
+
     pub fn from_tab(tab: &Tab) -> Self {
         let doc = &tab.doc;
         TabPayload {
@@ -95,7 +100,8 @@ impl TabPayload {
     /// The document, with its unsaved state and caret. The undo history
     /// stays behind in the window the tab came from.
     pub fn into_document(self) -> (Document, String) {
-        let mut doc = Document::from_bytes(self.text.as_bytes());
+        // with a mark, so that U+FEFF in the text is not taken for one
+        let mut doc = Document::from_bytes(format!("\u{feff}{}", self.text).as_bytes());
         doc.encoding = self.encoding;
         doc.eol = self.eol;
         doc.path = self.path;
@@ -183,21 +189,36 @@ pub fn read_tab_file(path: &std::path::Path) -> Option<TabPayload> {
 /// Adds a tab that came from another window. An untouched "new 1" makes
 /// room for it, as for an opened file. `index` is where it goes in the tab
 /// bar; None puts it at the end.
-pub fn receive_tab(app: &mut App, payload: TabPayload, index: Option<usize>) {
+pub fn receive_tab(app: &mut App, mut payload: TabPayload, index: Option<usize>) {
     // The same file already open here: show it rather than open it twice.
-    if let Some(path) = &payload.path {
-        if let Some(i) = app
-            .tabs
-            .iter()
-            .position(|t| t.doc.path.as_ref() == Some(path))
-        {
-            if !payload.dirty || app.tabs[i].doc.is_dirty() {
+    if let Some(path) = payload.path.clone() {
+        let here = |t: &Tab| t.doc.path.as_ref() == Some(&path);
+        let holder = |t: &Tab| here(t) && !t.split.shadow;
+        if let Some(i) = app.tabs.iter().position(holder) {
+            let ours = TabPayload::of(app, i);
+            let what = |p: &TabPayload| (p.text.clone(), p.encoding, p.eol);
+            if !payload.dirty || (ours.dirty && what(&ours) == what(&payload)) {
                 app.activate(i);
                 return;
             }
-            // ours is clean, the arriving one has changes: it wins
-            app.tabs.remove(i);
-            app.active = app.active.min(app.tabs.len().saturating_sub(1));
+            if ours.dirty {
+                // other changes in both, and the window it came from has let
+                // it go: "a (2).txt", not saved yet
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let ext = path.extension().unwrap_or_default().to_string_lossy();
+                let dot = if ext.is_empty() { "" } else { "." };
+                payload.untitled = (2..)
+                    .map(|n| format!("{stem} ({n}){dot}{ext}"))
+                    .find(|name| app.tabs.iter().all(|t| t.name() != *name))
+                    .unwrap_or_default();
+                payload.path = None;
+            }
+            // ours is unchanged, the arriving one is not: ours gives way, in
+            // both views
+            let gives_way = |t: &&Tab| here(t) && !t.doc.is_dirty() && !ours.dirty;
+            while let Some(id) = app.tabs.iter().find(gives_way).map(|t| t.id) {
+                app.remove_tab(id);
+            }
         }
     }
     let (doc, mut untitled) = payload.into_document();
@@ -651,7 +672,7 @@ mod native {
         if stays(app, ctx, index) {
             return;
         }
-        let payload = TabPayload::from_tab(&app.tabs[index]);
+        let payload = TabPayload::of(app, index);
         // onto another NotepadEX window?
         let others = others(&app.windows.dir);
         if let Some(target) = window_at(&others, screen) {
@@ -705,9 +726,8 @@ mod native {
         if index >= app.tabs.len() || stays(app, ctx, index) {
             return;
         }
-        let tab = &app.tabs[index];
-        let id = tab.id;
-        let mut payload = TabPayload::from_tab(tab);
+        let id = app.tabs[index].id;
+        let mut payload = TabPayload::of(app, index);
         if keep {
             // a second copy of a file: from the disk, as Notepad++ does
             if let Some(path) = payload.path.clone() {
