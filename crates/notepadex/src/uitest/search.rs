@@ -146,13 +146,16 @@ fn replace_and_read_only() {
         let dir = work_dir();
         let path = dir.join("locked.txt");
         std::fs::write(&path, "apple apple").unwrap();
-        let mut ui = Ui::sized(false, &[path], egui::vec2(1400.0, 900.0));
+        let mut ui = Ui::sized(
+            false,
+            std::slice::from_ref(&path),
+            egui::vec2(1400.0, 900.0),
+        );
         ui.app().tab().view.read_only = true;
         ui.key(CTRL, Key::H);
         let find = &mut ui.app().dialogs.find;
         find.set_text("IDFINDWHAT", "apple");
         find.set_text("IDREPLACEWITH", "pear");
-        find.set_text("IDD_FINDINFILES_DIR_COMBO", dir.display().to_string());
         ui.app().doc().select(0, 5);
         ui.settle();
         click(&mut ui, "Replace");
@@ -160,15 +163,18 @@ fn replace_and_read_only() {
         let done = ui.message().unwrap_or_default();
         assert!(done.contains("read only"), "{done}");
 
-        ui.key(CTRL_SHIFT, Key::F);
-        click(&mut ui, "Replace in Files");
-        click(&mut ui, "Yes");
-        assert_eq!(ui.text(), "apple apple");
-        let done = ui.message().unwrap_or_default();
-        assert!(
-            done.contains("0 occurrences were replaced in 0 files; not"),
-            "{done}"
-        );
+        // by its own path, and by another one
+        for folder in [dir.clone(), dir.join("..").join("work")] {
+            let find = &mut ui.app().dialogs.find;
+            find.set_text("IDD_FINDINFILES_DIR_COMBO", folder.display().to_string());
+            ui.key(CTRL_SHIFT, Key::F);
+            click(&mut ui, "Replace in Files");
+            click(&mut ui, "Yes");
+            let done = ui.message().unwrap_or_default();
+            assert!(done.contains("in 0 files; read only: "), "{done}");
+            assert_eq!(ui.text(), "apple apple");
+            assert_eq!(std::fs::read(&path).unwrap(), b"apple apple");
+        }
     });
 }
 
@@ -206,5 +212,10 @@ fn replace_in_opened_documents_asks() {
         find.set_checked("IDC_CONFIRMREPLACEOPENDOCS", false);
         all(&mut ui);
         assert_eq!(ui.text(), "pear pear", "it asked");
+
+        // nothing to find: nothing between all the characters either
+        ui.app().dialogs.find.set_text("IDFINDWHAT", "");
+        all(&mut ui);
+        assert_eq!(ui.text(), "pear pear");
     });
 }

@@ -1242,18 +1242,22 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
     let mut total = 0;
     let mut changed = 0;
     let mut failed: Vec<String> = Vec::new();
+    let mut read_only: Vec<String> = Vec::new();
     for path in files {
-        // an open document is changed in the editor
+        // an open document is changed in the editor, by whatever way its
+        // folder was named (as App::open_path has it)
+        let real = nex_core::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let real = nex_core::wsl::normalize(&real);
         if let Some(i) = app
             .tabs
             .iter()
-            .position(|t| t.doc.path.as_deref() == Some(path) && !t.split.shadow)
+            .position(|t| t.doc.path.as_deref() == Some(&real) && !t.split.shadow)
         {
             let len = app.tabs[i].doc.len_chars();
             if app.tabs[i].view.read_only {
                 let text = app.tabs[i].doc.text();
                 if find_chars(&q, &text, 0, len).is_ok_and(|found| !found.is_empty()) {
-                    failed.push(path.display().to_string());
+                    read_only.push(path.display().to_string());
                 }
                 continue;
             }
@@ -1284,17 +1288,18 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
             }
         }
     }
+    let mut left = String::new();
+    for (why, files) in [("read only", read_only), ("not saved", failed)] {
+        if !files.is_empty() {
+            left += &format!("; {why}: {}", files.join(", "));
+        }
+    }
     app.notify(
         ctx,
         format!(
-            "Replace in Files: {total} occurrence{} replaced in {changed} file{}{}",
+            "Replace in Files: {total} occurrence{} replaced in {changed} file{}{left}",
             if total == 1 { " was" } else { "s were" },
             if changed == 1 { "" } else { "s" },
-            if failed.is_empty() {
-                String::new()
-            } else {
-                format!("; not saved: {}", failed.join(", "))
-            }
         ),
     );
 }
@@ -1314,6 +1319,9 @@ pub fn dialog_button(app: &mut App, ctx: &egui::Context, id: &str) -> bool {
         "IDC_FINDALL_CURRENTFILE" => find_all(app, ctx, false),
         "IDC_FINDALL_OPENEDFILES" => find_all(app, ctx, true),
         "IDC_REPLACE_OPENEDFILES" => {
+            if query(app).text.is_empty() {
+                return true;
+            }
             if app.dialogs.find.checked("IDC_CONFIRMREPLACEOPENDOCS") {
                 app.find_results.confirm = Some(Confirm::ReplaceInOpened);
             } else {
