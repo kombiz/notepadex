@@ -460,6 +460,28 @@ impl App {
         }
     }
 
+    /// File > Reload from Disk, without a question.
+    pub fn reload_from_disk(&mut self) {
+        let Some(path) = self.tab().doc.path.clone() else {
+            return;
+        };
+        #[cfg(target_arch = "wasm32")]
+        if crate::platform::web_fs::wait_for(&path, |app| app.reload_from_disk()) {
+            return;
+        }
+        match crate::editorconfig::load(self, &path) {
+            Ok(doc) => {
+                let tab = self.tab();
+                let caret = tab.doc.sel.caret;
+                tab.doc = doc;
+                tab.doc.set_caret(caret, false);
+                let id = tab.id;
+                self.watch.synced(id, path);
+            }
+            Err(e) => self.dialogs.message("Reload failed", e.to_string()),
+        }
+    }
+
     fn run_command_inner(&mut self, ctx: &egui::Context, id: i32) {
         if id >= CMD_ACTIVATE_TAB {
             self.activate((id - CMD_ACTIVATE_TAB) as usize);
@@ -483,24 +505,10 @@ impl App {
             IDM_FILE_NEW => self.new_document(),
             IDM_FILE_OPEN => crate::platform::open_dialog(self),
             IDM_FILE_RELOAD => {
-                if let Some(path) = self.tab().doc.path.clone() {
-                    #[cfg(target_arch = "wasm32")]
-                    if crate::platform::web_fs::wait_for(&path, move |app| {
-                        app.pending_commands.push(IDM_FILE_RELOAD)
-                    }) {
-                        return;
-                    }
-                    match crate::editorconfig::load(self, &path) {
-                        Ok(doc) => {
-                            let tab = self.tab();
-                            let caret = tab.doc.sel.caret;
-                            tab.doc = doc;
-                            tab.doc.set_caret(caret, false);
-                            let id = tab.id;
-                            self.watch.synced(id, path);
-                        }
-                        Err(e) => self.dialogs.message("Reload failed", e.to_string()),
-                    }
+                if self.tab().doc.is_dirty() && self.tab().doc.path.is_some() {
+                    crate::file_watch::ask_to_discard(self);
+                } else {
+                    self.reload_from_disk();
                 }
             }
             IDM_FILE_SAVE => {

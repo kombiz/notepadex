@@ -654,3 +654,36 @@ fn encoding_loses_no_characters() {
         problems.finish();
     });
 }
+
+/// File > Reload from Disk asks before it loses changes.
+#[test]
+fn reload_asks_before_changes_are_lost() {
+    isolated("menus::reload_asks_before_changes_are_lost", || {
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple").unwrap();
+        let mut ui = Ui::sized(false, std::slice::from_ref(&path), TALL);
+        let press = |ui: &mut Ui, name: &str| {
+            let button = buttons(ui).into_iter().find(|b| b.label == name);
+            ui.click_at(button.unwrap_or_else(|| panic!("no {name}")).rect.center());
+        };
+        // not changed here: no question
+        std::fs::write(&path, "pear").unwrap();
+        ui.key(CTRL, Key::R);
+        assert_eq!(ui.text(), "pear");
+
+        ui.app().doc().replace_range(0, 0, "my ");
+        ui.key(CTRL, Key::R);
+        assert_eq!(ui.text(), "my pear", "it did not ask");
+        press(&mut ui, "No");
+        assert_eq!(
+            (ui.text().as_str(), ui.app().doc().is_dirty()),
+            ("my pear", true)
+        );
+        ui.key(CTRL, Key::R);
+        press(&mut ui, "Yes");
+        assert_eq!(
+            (ui.text().as_str(), ui.app().doc().is_dirty()),
+            ("pear", false)
+        );
+    });
+}

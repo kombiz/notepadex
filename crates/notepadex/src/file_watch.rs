@@ -34,6 +34,8 @@ enum Ask {
     Reload(u64),
     /// Deleted: keep it in the editor?
     Keep(u64),
+    /// File > Reload from Disk of a changed document: lose the changes?
+    Discard(u64),
 }
 
 /// The File Status Auto-Detection choice.
@@ -238,12 +240,17 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// Asks before File > Reload from Disk loses the changes of the document.
+pub fn ask_to_discard(app: &mut App) {
+    app.watch.asking = Some(Ask::Discard(app.tab().id));
+}
+
 fn ask(app: &mut App, ctx: &egui::Context) {
     let Some(asking) = app.watch.asking else {
         return;
     };
     let id = match asking {
-        Ask::Reload(id) | Ask::Keep(id) => id,
+        Ask::Reload(id) | Ask::Keep(id) | Ask::Discard(id) => id,
     };
     let Some(index) = app.tabs.iter().position(|t| t.id == id) else {
         app.watch.asking = None;
@@ -265,6 +272,11 @@ fn ask(app: &mut App, ctx: &egui::Context) {
                 "\"{}\"\n\nThis file has been modified by another program.\nDo you want to reload it?",
                 crate::remote::shown(&path)
             ),
+        ),
+        Ask::Discard(_) => (
+            "Reload",
+            "Are you sure you want to reload the current file and lose the changes made in NotepadEX?"
+                .to_string(),
         ),
         Ask::Keep(_) => (
             "Keep non existing file",
@@ -307,6 +319,11 @@ fn ask(app: &mut App, ctx: &egui::Context) {
         // not reloaded: the document no longer matches its file
         (Ask::Reload(_), false) | (Ask::Keep(_), true) => app.tabs[index].doc.mark_dirty(),
         (Ask::Keep(_), false) => app.remove_tab(id),
+        (Ask::Discard(_), true) => {
+            app.activate(index);
+            app.reload_from_disk();
+        }
+        (Ask::Discard(_), false) => {}
     }
 }
 
