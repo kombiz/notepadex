@@ -234,14 +234,20 @@ fn a_tab_from_another_window_onto_odd_ones() {
         came.dirty = true;
         came.text = "pear".into();
         receive_tab(ui.app(), came.clone(), None);
-        let clones = |ui: &mut Ui| {
-            ui.app()
-                .tabs
-                .iter()
-                .filter(|t| t.split.twin.is_some())
-                .count()
-        };
-        assert_eq!((clones(&mut ui), ui.app().tabs.len()), (2, 3));
+        // the same as the changed one: nothing more
+        let ours = came.text.replace("pear", "our apple");
+        receive_tab(
+            ui.app(),
+            TabPayload {
+                text: ours,
+                ..came.clone()
+            },
+            None,
+        );
+        let names: Vec<_> = ui.app().tabs.iter().map(|t| t.name()).collect();
+        assert_eq!(names, ["text.txt", "text.txt", "text.txt", "text (2).txt"]);
+        let clones = ui.app().tabs.iter().filter(|t| t.split.twin.is_some());
+        assert_eq!(clones.count(), 2);
 
         // held on demand and changed: its text only seems to be empty
         let mut ui = Ui::sized(false, &files[..1], egui::vec2(1400.0, 900.0));

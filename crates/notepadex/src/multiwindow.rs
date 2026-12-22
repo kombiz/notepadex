@@ -192,37 +192,35 @@ pub fn read_tab_file(path: &std::path::Path) -> Option<TabPayload> {
 pub fn receive_tab(app: &mut App, mut payload: TabPayload, index: Option<usize>) {
     // The same file already open here: show it rather than open it twice.
     if let Some(path) = payload.path.clone() {
-        let here = |t: &Tab| t.doc.path.as_ref() == Some(&path);
-        let holder = |t: &Tab| here(t) && !t.split.shadow;
-        if let Some(i) = app.tabs.iter().position(holder) {
-            let ours = TabPayload::of(app, i);
-            let what = |p: &TabPayload| (p.text.clone(), p.encoding, p.eol);
-            // (the text of a file held on demand is not in ours)
-            let same = !app.tabs[i].doc.is_outside() && what(&ours) == what(&payload);
-            if !payload.dirty || (ours.dirty && same) {
-                app.activate(i);
-                return;
-            }
-            if ours.dirty {
-                // other changes in both, and the window it came from has let
-                // it go: "a (2).txt", not saved yet
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                let ext = path.extension().unwrap_or_default().to_string_lossy();
-                let dot = if ext.is_empty() { "" } else { "." };
-                payload.untitled = (2..)
-                    .map(|n| format!("{stem} ({n}){dot}{ext}"))
-                    .find(|name| app.tabs.iter().all(|t| t.name() != *name))
-                    .unwrap_or_default();
-                payload.path = None;
-            }
-            // ours is unchanged, the arriving one is not: ours gives way, in
-            // both views
-            let gives_way = |app: &App, j: usize| {
-                let doc = &app.tabs[crate::views::document_index(app, j)].doc;
-                here(&app.tabs[j]) && !doc.is_dirty() && !ours.dirty
-            };
-            while let Some(j) = (0..app.tabs.len()).find(|j| gives_way(app, *j)) {
-                app.remove_tab(app.tabs[j].id);
+        let has = |t: &Tab| t.doc.path.as_ref() == Some(&path) && !t.split.shadow;
+        let what = |p: &TabPayload| (p.text.clone(), p.encoding, p.eol);
+        // (the text of a file held on demand is not in the document)
+        let same = |t: &Tab| {
+            t.doc.is_dirty()
+                && !t.doc.is_outside()
+                && what(&TabPayload::from_tab(t)) == what(&payload)
+        };
+        let shown = |t: &Tab| has(t) && (!payload.dirty || same(t));
+        if let Some(i) = app.tabs.iter().position(shown) {
+            app.activate(i);
+            return;
+        }
+        if app.tabs.iter().any(|t| has(t) && t.doc.is_dirty()) {
+            // other changes in both, and the window it came from has let it
+            // go: "a (2).txt", not saved yet
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let ext = path.extension().unwrap_or_default().to_string_lossy();
+            let dot = if ext.is_empty() { "" } else { "." };
+            payload.untitled = (2..)
+                .map(|n| format!("{stem} ({n}){dot}{ext}"))
+                .find(|name| app.tabs.iter().all(|t| t.name() != *name))
+                .unwrap_or_default();
+            payload.path = None;
+        } else {
+            // ours is unchanged, the arriving one is not: ours gives way (a
+            // clone has the document next, and gives way too)
+            while let Some(id) = app.tabs.iter().find(|t| has(t)).map(|t| t.id) {
+                app.remove_tab(id);
             }
             // (closing them put the file among the recent ones)
             crate::file_prefs::opened(app, &path);
