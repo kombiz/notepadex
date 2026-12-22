@@ -11,6 +11,7 @@ use crate::resources::cmd::*;
 use crate::scroll_menu::ResponseExt as _;
 use crate::search_ops::FIND_MARK_STYLE;
 use egui::{Color32, FontId, Sense, Stroke, Ui};
+use nex_core::Encoding;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -1008,7 +1009,7 @@ fn read_text(path: &Path) -> Option<String> {
 /// or password-protected file.
 pub fn text_of(bytes: &[u8]) -> Option<String> {
     // binary files are left out, as Notepad++ does
-    if bytes.len() > 100 * 1024 * 1024 || bytes.iter().take(8000).any(|b| *b == 0) {
+    if bytes.len() > 100 * 1024 * 1024 || nex_core::is_binary(bytes) {
         return None;
     }
     // password-protected files: nothing to search without the password
@@ -1240,10 +1241,16 @@ fn replace_in_these(app: &mut App, ctx: &egui::Context, files: &[PathBuf]) {
         let Ok(bytes) = nex_core::fs::read(path) else {
             continue;
         };
-        if bytes.iter().take(8000).any(|b| *b == 0) || nex_core::age::is_encrypted(&bytes) {
+        if nex_core::is_binary(&bytes) || nex_core::age::is_encrypted(&bytes) {
             continue;
         }
         let (text, encoding) = nex_core::decode(&bytes);
+        // broken UTF-16 would lose what cannot be decoded
+        if matches!(encoding, Encoding::Utf16LeBom | Encoding::Utf16BeBom)
+            && nex_core::encode(&text, encoding) != bytes
+        {
+            continue;
+        }
         let len = text.chars().count();
         if let Ok((new, n)) = replace_in(&q, &with, &text, 0, len) {
             if n > 0
@@ -2931,6 +2938,15 @@ x",
         assert!(!clear.2);
         let purge = m.iter().find(|x| x.0 == "Purge for every search").unwrap();
         assert!(!purge.2 && !purge.3);
+    }
+
+    #[test]
+    fn searches_utf16_files_but_not_binary_ones() {
+        for encoding in [Encoding::Utf16LeBom, Encoding::Utf16BeBom] {
+            let bytes = nex_core::encode("one naïve line", encoding);
+            assert_eq!(text_of(&bytes).as_deref(), Some("one naïve line"));
+        }
+        assert_eq!(text_of(b"MZ\x90\0\x03\0\0\0one"), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
