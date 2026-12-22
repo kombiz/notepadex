@@ -188,29 +188,41 @@ pub fn read_tab_file(path: &std::path::Path) -> Option<TabPayload> {
 /// Adds a tab that came from another window. An untouched "new 1" makes
 /// room for it, as for an opened file. `index` is where it goes in the tab
 /// bar; None puts it at the end.
-pub fn receive_tab(app: &mut App, payload: TabPayload, index: Option<usize>) {
+pub fn receive_tab(app: &mut App, mut payload: TabPayload, index: Option<usize>) {
     // The same file already open here: show it rather than open it twice.
-    if let Some(path) = &payload.path {
-        if let Some(i) = app
-            .tabs
-            .iter()
-            .position(|t| t.doc.path.as_ref() == Some(path) && !t.split.shadow)
-        {
-            if !payload.dirty || app.tabs[i].doc.is_dirty() {
-                app.activate(i);
-                return;
-            }
-            // ours is clean, the arriving one has changes: it wins, in the
-            // same tab, so that a clone still goes with it
-            let tab = &mut app.tabs[i];
-            tab.doc = payload.into_document().0;
-            tab.view.layout = None;
-            // following the file would undo the changes
-            tab.view.monitoring = false;
-            tab.view.read_only = false;
+    let open = |t: &Tab| t.doc.path == payload.path && !t.split.shadow;
+    let found = payload
+        .path
+        .as_ref()
+        .and_then(|_| app.tabs.iter().position(open));
+    if let Some(i) = found {
+        let full_read_only = app.cmdline.full_read_only.is_some();
+        let tab = &mut app.tabs[i];
+        let changed = tab.doc.is_dirty();
+        if !payload.dirty || (changed && tab.doc.text() == payload.text) {
             app.activate(i);
             return;
         }
+        if !changed {
+            // the arriving changes go into our document, as an edit: a clone
+            // and all that is made from the text go with it
+            let (doc, _) = payload.into_document();
+            tab.doc.set_text(&doc.text());
+            tab.doc.encoding = doc.encoding;
+            tab.doc.eol = doc.eol;
+            tab.doc.select(doc.sel.anchor, doc.sel.caret);
+            tab.doc.mark_dirty();
+            // following the file would undo them
+            tab.view.monitoring = false;
+            tab.view.read_only = full_read_only;
+            app.activate(i);
+            return;
+        }
+        // other changes in both, and the window it came from has let it go:
+        // a document of its own, not saved yet
+        let name = payload.path.take();
+        let name = name.as_deref().and_then(|p| p.file_name());
+        payload.untitled = name.unwrap_or_default().to_string_lossy().into_owned();
     }
     let (doc, mut untitled) = payload.into_document();
     if app.tabs.len() == 1

@@ -169,19 +169,25 @@ fn a_tab_from_another_window_onto_a_clone() {
             // with the document in the second tab, and in the first
             ui.app().activate(1 - used);
             let mut came = TabPayload::from_tab(ui.app().tab());
-            came.text = format!("pear {used}");
+            came.text = format!("pear\nplum {used}");
             came.dirty = true;
             ui.app().tab().doc.mark_clean();
             ui.app().run_command(&ctx, IDM_VIEW_MONITORING);
+            let before = (ui.text(), ui.app().doc().revision());
             receive_tab(ui.app(), came, None);
             ui.settle();
+            // an edit like any other: what is drawn follows, Undo takes it back
+            assert!(ui.app().doc().revision() > before.1);
+            ui.app().doc().undo();
+            assert_eq!(ui.text(), before.0);
+            ui.app().doc().redo();
             let shown: Vec<String> = (0..ui.app().tabs.len())
                 .map(|i| {
                     ui.app().activate(i);
                     ui.text()
                 })
                 .collect();
-            assert_eq!(shown, vec![format!("pear {used}"); 2]);
+            assert_eq!(shown, vec![format!("pear\nplum {used}"); 2]);
             assert!(ui.app().doc().is_dirty());
             assert!(!ui.app().tab().view.monitoring && !ui.app().tab().view.read_only);
         }
@@ -201,5 +207,34 @@ fn a_clone_to_another_window() {
         for i in 0..2 {
             assert_eq!(TabPayload::of(ui.app(), i).text, "apple", "tab {i}");
         }
+    });
+}
+
+/// The same file has other changes in each of two windows: a tab that comes
+/// from the other one keeps its own, as a document that is not saved yet.
+#[test]
+fn a_changed_tab_onto_a_changed_document() {
+    isolated("clones::a_changed_tab_onto_a_changed_document", || {
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple").unwrap();
+        let mut ui = Ui::sized(
+            false,
+            std::slice::from_ref(&path),
+            egui::vec2(1400.0, 900.0),
+        );
+        ui.app().doc().replace_range(0, 0, "ours ");
+        let mut came = TabPayload::from_tab(ui.app().tab());
+        // the same changes: nothing to keep apart
+        receive_tab(ui.app(), came.clone(), None);
+        assert_eq!(ui.app().tabs.len(), 1);
+        came.text = "theirs apple".into();
+        receive_tab(ui.app(), came, None);
+        ui.settle();
+        let all: Vec<_> = (ui.app().tabs.iter())
+            .map(|t| (t.doc.text(), t.doc.path.clone(), t.doc.is_dirty()))
+            .collect();
+        let ours = ("ours apple".to_string(), Some(path.clone()), true);
+        let theirs = ("theirs apple".to_string(), None, true);
+        assert_eq!(all, [ours, theirs]);
     });
 }
