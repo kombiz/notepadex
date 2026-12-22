@@ -8,6 +8,7 @@
 //!
 //! - `menus` clicks every entry of every menu, and compares what the editing
 //!   commands did with `cases`.
+//! - `clones` shows a document in two views.
 //! - `search` finds and replaces in files.
 //!
 //! Each test runs in a process of its own, with an empty home folder
@@ -16,6 +17,7 @@
 //! file boxes are kept in ([`outside`], crate `nex-dialogs`).
 
 mod cases;
+mod clones;
 mod driver;
 mod menus;
 mod raster;
