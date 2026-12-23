@@ -1185,6 +1185,7 @@ pub fn answer(app: &mut App, ctx: &egui::Context, request: u64, answer: Answer) 
                     signatures: h.signatures.into_iter().map(|s| s.label).collect(),
                     current: h.active_signature,
                     param,
+                    own: None,
                 }
             });
         }

@@ -159,3 +159,111 @@ fn function_completion_lists_functions() {
         assert_eq!(ui.app().tab().view.lsp.completion, None);
     });
 }
+
+/// The list of a document is gone after another one had a list.
+#[test]
+fn each_document_has_its_own_list() {
+    isolated("autocomplete::each_document_has_its_own_list", || {
+        let files = [
+            ("a.php", "array_mango array_ma"),
+            ("b.txt", "alpha alpine al"),
+        ];
+        let mut ui = open(&files, ("none.xml", ""));
+        for (index, key) in [(0, Key::Space), (1, Key::Enter)] {
+            ui.app().activate(index);
+            ui.settle();
+            ui.key(CTRL, Key::End);
+            ui.key(CTRL, key);
+            assert!(ui.app().tab().view.lsp.completion.is_some(), "{index}");
+        }
+        ui.app().activate(0);
+        ui.settle();
+        assert_eq!(ui.app().tab().view.lsp.completion, None);
+    });
+}
+
+/// Function Parameters Hint: the signatures from Notepad++'s files, with
+/// the parameter the caret is in.
+#[test]
+fn parameters_hint_follows_the_caret() {
+    use crate::resources::cmd::*;
+    isolated("autocomplete::parameters_hint_follows_the_caret", || {
+        let api = r#"<KeyWord name="spin" func="yes">
+            <Overload retVal="int"><Param name="int a" /></Overload>
+            <Overload retVal="int" descr="Turns.">
+              <Param name="int a" /><Param name="int b" /></Overload></KeyWord>
+            <KeyWord name="turn" func="yes"><Overload retVal="void" /></KeyWord>"#;
+        let mut ui = open(&[("a.c", ""), ("b.c", "")], ("c.xml", api));
+        ui.app().activate(0);
+        ui.settle();
+        // the signature on screen, its parameter in brackets
+        let hint = |ui: &mut Ui| {
+            let tip = ui.app().tab().view.lsp.calltip.clone()?;
+            let mut text: Vec<char> = tip.signatures[tip.current].chars().collect();
+            if let Some((a, b)) = tip.param {
+                text.insert(b, ']');
+                text.insert(a, '[');
+            }
+            Some(text.into_iter().collect::<String>())
+        };
+        let type_text = |ui: &mut Ui, text: &str| {
+            for c in text.chars() {
+                ui.type_text(&c.to_string());
+            }
+            hint(ui)
+        };
+        let one = Some("int spin ([int a])".to_string());
+        assert_eq!(type_text(&mut ui, "spin("), one);
+        let two = Some("int spin (int a, [int b])\nTurns.".to_string());
+        assert_eq!(type_text(&mut ui, "\", (\", "), two);
+        // a call in the call, and back
+        assert_eq!(type_text(&mut ui, "spin("), one);
+        assert_eq!(type_text(&mut ui, "1)"), two);
+        // in a call nobody knows, the one around it stays
+        assert_eq!(type_text(&mut ui, " + helper("), two);
+        assert_eq!(type_text(&mut ui, "1, 2, 3)"), two);
+        // each document has its own
+        ui.app().activate(1);
+        ui.settle();
+        assert_eq!(
+            type_text(&mut ui, "turn("),
+            Some("void turn ()".to_string())
+        );
+        ui.app().activate(0);
+        ui.settle();
+        assert_eq!(type_text(&mut ui, "2"), two);
+        ui.app().activate(1);
+        ui.settle();
+        assert_eq!(type_text(&mut ui, "3, "), Some("void turn ()".to_string()));
+        // two commands in one frame, as a macro plays them
+        let ctx = ui.h.ctx.clone();
+        ui.app().activate(0);
+        ui.app().run_command(&ctx, IDM_EDIT_FUNCCALLTIP_NEXT);
+        assert_eq!(hint(&mut ui), Some("int spin (int a)".to_string()));
+        ui.app().run_command(&ctx, IDM_EDIT_FUNCCALLTIP_PREVIOUS);
+        assert_eq!(hint(&mut ui), two);
+        // another language has other functions
+        let id = ui.app().tab().id;
+        let text = nex_core::lang::normal_text();
+        ui.app().lsp.chosen.insert(id, text);
+        ui.settle();
+        assert_eq!(hint(&mut ui), None);
+        ui.app().lsp.chosen.remove(&id);
+        ui.app().run_command(&ctx, IDM_EDIT_FUNCCALLTIP);
+        ui.settle();
+        assert_eq!(hint(&mut ui), two);
+        ui.app().activate(0);
+        ui.settle();
+        for key in [Key::Home, Key::End] {
+            ui.key(Modifiers::NONE, key);
+        }
+        assert_eq!(type_text(&mut ui, ")"), None);
+        // a language server's hint is the server's to change
+        let of_server = crate::lsp_ui::CallTip {
+            signatures: vec!["served".into()],
+            ..Default::default()
+        };
+        ui.app().tab().view.lsp.calltip = Some(of_server);
+        assert_eq!(type_text(&mut ui, "spin("), Some("served".to_string()));
+    });
+}

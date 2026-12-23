@@ -9,6 +9,7 @@ use crate::lsp::is_word_char;
 use crate::lsp_ui::{CallTip, CompletionEntry, CompletionList};
 use crate::resources::cmd::*;
 use nex_core::Document;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Where the entries of the list come from.
@@ -26,10 +27,24 @@ pub enum Source {
 #[derive(Debug, Default)]
 pub struct AutoComplete {
     pub source: Source,
-    /// The document's revision and the caret the list is of.
-    at: (u64, usize),
+    /// The tab, the document's revision and the caret the list is of.
+    at: (u64, u64, usize),
     /// What [`functions`] found for a language, by its name.
     functions: Option<(&'static str, Rc<Functions>)>,
+}
+
+/// What a Function Parameters Hint made here is of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hint {
+    language: &'static str,
+    /// The document's revision and the caret when it was looked at.
+    at: (u64, usize),
+    /// The calls the caret is in, the innermost first.
+    calls: Vec<Call>,
+    /// The one whose signatures are shown.
+    shown: usize,
+    /// The char ranges of the parameters in each signature, where known.
+    params: Vec<Option<Vec<(usize, usize)>>>,
 }
 
 /// An entry of the list, and whether it is a function.
@@ -40,11 +55,43 @@ type Entry = (String, bool);
 struct Functions {
     /// Whether `PRI` finds `print`.
     ignore_case: bool,
+    syntax: Syntax,
+    /// By [`Functions::key`] of their names, in this order.
+    entries: Vec<(String, Entry)>,
+    /// By [`Functions::key`] of the function's name.
+    overloads: HashMap<String, Vec<Overload>>,
+}
+
+/// How calls are written.
+#[derive(Debug, Clone)]
+struct Syntax {
+    start: char,
+    stop: char,
+    separator: char,
+    terminal: char,
     /// What names have besides letters, digits and `_`: the `.` of
     /// `math.sqrt`.
     name_chars: String,
-    /// By [`Functions::key`] of their names, in this order.
-    entries: Vec<(String, Entry)>,
+}
+
+impl Default for Syntax {
+    fn default() -> Self {
+        Syntax {
+            start: '(',
+            stop: ')',
+            separator: ',',
+            terminal: ';',
+            name_chars: String::new(),
+        }
+    }
+}
+
+/// A signature as the hint shows it.
+#[derive(Debug, Clone, PartialEq)]
+struct Overload {
+    text: String,
+    /// The char ranges of the parameters in `text`; `None` when not known.
+    params: Option<Vec<(usize, usize)>>,
 }
 
 impl Functions {
@@ -60,6 +107,16 @@ impl Functions {
     fn add(&mut self, name: &str, function: bool) {
         let entry = (name.to_string(), function);
         self.entries.push((self.key(name), entry));
+    }
+
+    /// The signatures of the called function: `file.read` or, when that is
+    /// not known, `read`.
+    fn overloads(&self, call: &Call) -> Vec<Overload> {
+        let names = [&call.full_name, &call.name];
+        let mut found = names
+            .iter()
+            .filter_map(|n| self.overloads.get(&self.key(n)));
+        found.next().cloned().unwrap_or_default()
     }
 
     fn starting(&self, prefix: &str) -> impl Iterator<Item = &Entry> {
@@ -121,17 +178,59 @@ fn parse_api(xml: &str) -> Option<Functions> {
     let api = { all }.find(|n| n.has_tag_name("AutoComplete"))?;
     let environment = api.children().find(|n| n.has_tag_name("Environment"));
     let set = |name: &str| environment.and_then(|e| e.attribute(name));
+    let char_of =
+        |name: &str, default: char| set(name).and_then(|v| v.chars().next()).unwrap_or(default);
+    let syntax = Syntax {
+        start: char_of("startFunc", '('),
+        stop: char_of("stopFunc", ')'),
+        separator: char_of("paramSeparator", ','),
+        terminal: char_of("terminal", ';'),
+        name_chars: set("additionalWordChar").unwrap_or_default().to_string(),
+    };
     let mut found = Functions {
         ignore_case: set("ignoreCase") != Some("no"),
-        name_chars: set("additionalWordChar").unwrap_or_default().to_string(),
-        entries: Vec::new(),
+        ..Default::default()
     };
     for word in api.children().filter(|n| n.has_tag_name("KeyWord")) {
-        if let Some(name) = word.attribute("name").filter(|n| !n.is_empty()) {
-            found.add(name, word.attribute("func") == Some("yes"));
+        let Some(name) = word.attribute("name").filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let function = word.attribute("func") == Some("yes");
+        found.add(name, function);
+        let overloads = word.children().filter(|n| n.has_tag_name("Overload"));
+        let overloads: Vec<_> = overloads.map(|o| overload(name, o, &syntax)).collect();
+        if function && !overloads.is_empty() {
+            let known = found.overloads.entry(found.key(name)).or_default();
+            known.extend(overloads);
         }
     }
+    found.syntax = syntax;
     Some(found)
+}
+
+/// `retVal name (param, param)`, and the description under it.
+fn overload(name: &str, node: roxmltree::Node, syntax: &Syntax) -> Overload {
+    let value = |name: &str| node.attribute(name).unwrap_or_default().trim();
+    let mut text = format!("{} {name} {}", value("retVal"), syntax.start);
+    text = text.trim_start().to_string();
+    let mut params = Vec::new();
+    let nodes = node.children().filter(|n| n.has_tag_name("Param"));
+    for param in nodes.filter_map(|p| p.attribute("name")) {
+        if !params.is_empty() {
+            text.extend([syntax.separator, ' ']);
+        }
+        let start = text.chars().count();
+        text.push_str(param);
+        params.push((start, text.chars().count()));
+    }
+    text.push(syntax.stop);
+    if !value("descr").is_empty() {
+        text = format!("{text}\n{}", value("descr"));
+    }
+    Overload {
+        text,
+        params: Some(params),
+    }
 }
 
 /// The functions and keywords of the active document's language: those of
@@ -259,7 +358,7 @@ fn start_of(app: &mut App, source: Source) -> Option<usize> {
     let functions = functions(app);
     let doc = &app.tabs[index].doc;
     let line = doc.slice(doc.line_start(doc.line_of(caret)), caret);
-    let in_name = |c: &char| is_word_char(*c) || functions.name_chars.contains(*c);
+    let in_name = |c: &char| is_word_char(*c) || functions.syntax.name_chars.contains(*c);
     let name = caret - line.chars().rev().take_while(in_name).count();
     let known = name < word && functions.starting(&doc.slice(name, caret)).next().is_some();
     Some(if known { name } else { word })
@@ -323,7 +422,7 @@ fn show(app: &mut App, source: Source, insert_single: bool) -> bool {
         tab.view.lsp.completion = None;
         return true;
     }
-    let at = (tab.doc.revision(), tab.doc.sel.caret);
+    let at = (tab.id, tab.doc.revision(), tab.doc.sel.caret);
     app.autocomplete.source = source;
     app.autocomplete.at = at;
     let tab = app.tab();
@@ -384,14 +483,8 @@ pub fn frame(app: &mut App) {
         _ => Source::Both,
     };
     let typed = app.tabs[index].view.lsp.typed;
-    // the call tip follows the caret
-    if let Some(tip) = &app.tabs[index].view.lsp.calltip {
-        let doc = &app.tabs[index].doc;
-        if doc.sel.caret <= tip.open || typed == Some(')') {
-            app.tabs[index].view.lsp.calltip = None;
-        }
-    }
-    if hint_on_input && typed == Some('(') {
+    follow_call(app, index);
+    if hint_on_input && typed.is_some_and(|c| wants_hint(app, index, c)) {
         calltip(app);
     }
     let index = app.active.min(app.tabs.len() - 1);
@@ -434,10 +527,15 @@ pub fn frame(app: &mut App) {
 fn follows(app: &mut App, index: usize) -> bool {
     let tab = &mut app.tabs[index];
     let (doc, view) = (&tab.doc, &mut tab.view.lsp);
-    if (doc.revision(), doc.sel.caret) == app.autocomplete.at && doc.sel.is_empty() {
+    let at = (tab.id, doc.revision(), doc.sel.caret);
+    if at == app.autocomplete.at && doc.sel.is_empty() {
         return true;
     }
     view.accept = None;
+    // another document had a list since, maybe of another source
+    if app.autocomplete.at.0 != tab.id {
+        return false;
+    }
     // (a typed letter makes a new list)
     if view.typed.is_some() {
         return true;
@@ -468,37 +566,92 @@ fn accept(app: &mut App, i: usize) {
 
 // ----- Function Parameters Hint --------------------------------------------------
 
-/// The `(` of the call the caret is in, and the function's name.
-fn call_at(doc: &Document, caret: usize) -> Option<(usize, String)> {
-    let from = caret.saturating_sub(2000);
-    let before: Vec<char> = doc.slice(from, caret).chars().collect();
-    let mut depth = 0;
-    let mut i = before.len();
-    while i > 0 {
-        i -= 1;
-        match before[i] {
-            ')' => depth += 1,
-            '(' if depth > 0 => depth -= 1,
-            '(' => {
-                let mut j = i;
-                while j > 0 && before[j - 1] == ' ' {
-                    j -= 1;
-                }
-                let end = j;
-                while j > 0 && is_word_char(before[j - 1]) {
-                    j -= 1;
-                }
-                if j == end {
-                    return None;
-                }
-                let name: String = before[j..end].iter().collect();
-                return Some((from + i, name));
-            }
-            ';' | '{' | '}' if depth == 0 => return None,
-            _ => {}
-        }
+/// A call the caret is in.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Call {
+    /// Where its `(` is.
+    open: usize,
+    name: String,
+    /// The name with what [`Syntax::name_chars`] adds, as `file.read`.
+    full_name: String,
+    /// The parameter the caret is in, from 0.
+    param: usize,
+}
+
+/// The calls the caret is in, the innermost first. Looks at the lines before
+/// it, 30 at most, and passes over strings that end on their line.
+fn calls_at(doc: &Document, caret: usize, syntax: &Syntax) -> Vec<Call> {
+    /// What is open at the caret, from the outside in.
+    enum Open {
+        Call(Call),
+        Group,
+        Block,
     }
-    None
+    let first = doc.line_of(caret).saturating_sub(30);
+    let from = doc.line_start(first).max(caret.saturating_sub(4000));
+    let text: Vec<char> = doc.slice(from, caret).chars().collect();
+    let in_name = |c: char| is_word_char(c) || syntax.name_chars.contains(c);
+    let mut open = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
+        if c == '"' || c == '\'' {
+            let line = text[i + 1..].iter().take_while(|&&c| c != '\n');
+            let mut escaped = false;
+            let end = line.enumerate().find(|(_, &k)| {
+                let ends = k == c && !escaped;
+                escaped = k == '\\' && !escaped;
+                ends
+            });
+            // (a quote alone is an apostrophe, unless the caret is after it)
+            match end {
+                Some((n, _)) => i += n + 1,
+                None if !text[i..].contains(&'\n') => break,
+                None => {}
+            }
+        } else if c == syntax.start {
+            let before = text[..i].iter().rev().skip_while(|&&c| c == ' ');
+            let full: Vec<char> = before.take_while(|&&c| in_name(c)).copied().collect();
+            let short = full.iter().take_while(|&&c| is_word_char(c)).count();
+            // (Lua: in `a .. (` the points are no name)
+            open.push(match short {
+                0 => Open::Group,
+                _ => Open::Call(Call {
+                    open: from + i,
+                    name: full[..short].iter().rev().collect(),
+                    full_name: full.iter().rev().collect(),
+                    param: 0,
+                }),
+            });
+        } else if c == syntax.stop {
+            open.pop_if(|o| !matches!(o, Open::Block));
+        } else if c == '[' {
+            open.push(Open::Group);
+        } else if c == ']' {
+            open.pop_if(|o| matches!(o, Open::Group));
+        } else if c == '{' {
+            open.push(Open::Block);
+        } else if c == '}' {
+            let block = open.iter().rposition(|o| matches!(o, Open::Block));
+            open.truncate(block.unwrap_or(0));
+        } else if c == syntax.terminal {
+            let block = open.iter().rposition(|o| matches!(o, Open::Block));
+            open.truncate(block.map_or(0, |b| b + 1));
+        } else if c == syntax.separator {
+            if let Some(Open::Call(call)) = open.last_mut() {
+                call.param += 1;
+            }
+        }
+        i += 1;
+    }
+    let inside = open.into_iter().rev();
+    inside
+        .take_while(|o| !matches!(o, Open::Block))
+        .filter_map(|o| match o {
+            Open::Call(call) => Some(call),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Signatures of function `name` defined in `text`: `name(...)` after a
@@ -508,6 +661,9 @@ pub fn signatures(text: &str, name: &str) -> Vec<String> {
         "fn", "def", "function", "func", "sub", "proc", "void", "static",
     ];
     let mut out = Vec::new();
+    if name.is_empty() {
+        return out;
+    }
     let mut search = 0;
     while let Some(found) = text[search..].find(name) {
         let at = search + found;
@@ -570,21 +726,130 @@ pub fn signatures(text: &str, name: &str) -> Vec<String> {
     out
 }
 
-/// Edit > Auto-Completion > Function Parameters Hint.
-fn calltip(app: &mut App) {
-    let tab = app.tab();
-    let caret = tab.doc.sel.caret;
-    let Some((open, name)) = call_at(&tab.doc, caret) else {
-        tab.view.lsp.calltip = None;
+/// Whether a call starts with `typed`, or goes to its next parameter with
+/// no hint on screen and no language server that could show one. A server's
+/// own hint stays.
+fn wants_hint(app: &mut App, index: usize, typed: char) -> bool {
+    let functions = functions(app);
+    let tab = &app.tabs[index];
+    let syntax = &functions.syntax;
+    match &tab.view.lsp.calltip {
+        Some(tip) => typed == syntax.start && tip.own.is_some(),
+        None if typed == syntax.start => true,
+        None => typed == syntax.separator && !crate::lsp::server_running(app, tab.id),
+    }
+}
+
+/// The hint on screen follows the caret: to the next parameter, into a call
+/// in the call and back, and away.
+fn follow_call(app: &mut App, index: usize) {
+    let tab = &app.tabs[index];
+    let Some(tip) = &tab.view.lsp.calltip else {
         return;
     };
-    let signatures = signatures(&tab.doc.text(), &name);
-    tab.view.lsp.calltip = (!signatures.is_empty()).then_some(CallTip {
+    let Some(hint) = &tip.own else {
+        // a language server's
+        let away = tab.doc.sel.caret <= tip.open || tab.view.lsp.typed == Some(')');
+        if away {
+            app.tabs[index].view.lsp.calltip = None;
+        }
+        return;
+    };
+    let at = (tab.doc.revision(), tab.doc.sel.caret);
+    let language = crate::lsp::language_of(app, index).name;
+    if at == hint.at && language == hint.language {
+        return;
+    }
+    let hint = hint.clone();
+    let syntax = functions(app).syntax.clone();
+    let tab = &mut app.tabs[index];
+    let calls = calls_at(&tab.doc, tab.doc.sel.caret, &syntax);
+    let place = |calls: &[Call]| -> Vec<(usize, String)> {
+        let place = |c: &Call| (c.open, c.full_name.clone());
+        calls.iter().map(place).collect()
+    };
+    if language != hint.language || place(&calls) != place(&hint.calls) {
+        return calltip(app);
+    }
+    let tip = tab.view.lsp.calltip.as_mut();
+    if let Some((current, own)) = tip.and_then(|t| Some((t.current, t.own.as_mut()?))) {
+        own.at = at;
+        if calls != own.calls {
+            own.calls = calls;
+            let fits = own.fitting(current);
+            show_signature(&mut tab.view.lsp, fits);
+        }
+    }
+}
+
+impl Hint {
+    /// Signature `current`, or the first one that has the parameter the
+    /// caret is in when that one has not.
+    fn fitting(&self, current: usize) -> usize {
+        let param = self.calls[self.shown].param;
+        let has = |p: &Option<Vec<_>>| p.as_ref().is_none_or(|p| param < p.len().max(1));
+        if self.params.get(current).is_some_and(has) {
+            return current;
+        }
+        self.params.iter().position(has).unwrap_or(current)
+    }
+}
+
+/// Shows signature `current` of a hint made here, with the parameter the
+/// caret is in marked.
+fn show_signature(view: &mut crate::lsp_ui::LspView, current: usize) {
+    let Some(tip) = &mut view.calltip else {
+        return;
+    };
+    tip.current = current;
+    if let Some(hint) = &tip.own {
+        let param = hint.calls[hint.shown].param;
+        let params = hint.params.get(current).and_then(|p| p.as_ref());
+        tip.param = params.and_then(|p| p.get(param).copied());
+    }
+}
+
+/// Edit > Auto-Completion > Function Parameters Hint: of the innermost call
+/// that has signatures, the ones the document defines, then those of the
+/// language.
+fn calltip(app: &mut App) {
+    let index = app.active.min(app.tabs.len() - 1);
+    let functions = functions(app);
+    let language = crate::lsp::language_of(app, index).name;
+    let tab = &mut app.tabs[index];
+    tab.view.lsp.calltip = None;
+    let calls = calls_at(&tab.doc, tab.doc.sel.caret, &functions.syntax);
+    if calls.is_empty() {
+        return;
+    }
+    let text = tab.doc.text();
+    let of = |call: &Call| -> Vec<Overload> {
+        let own = signatures(&text, &call.name).into_iter();
+        let own = own.map(|text| Overload { text, params: None });
+        own.chain(functions.overloads(call)).collect()
+    };
+    let found = calls.iter().map(of).enumerate();
+    let Some((shown, overloads)) = { found }.find(|(_, o)| !o.is_empty()) else {
+        return;
+    };
+    let (signatures, params) = overloads.into_iter().map(|o| (o.text, o.params)).unzip();
+    let open = calls[shown].open;
+    let hint = Hint {
+        language,
+        at: (tab.doc.revision(), tab.doc.sel.caret),
+        calls,
+        shown,
+        params,
+    };
+    let current = hint.fitting(0);
+    tab.view.lsp.calltip = Some(CallTip {
         open,
         signatures,
-        current: 0,
+        current,
         param: None,
+        own: Some(hint),
     });
+    show_signature(&mut tab.view.lsp, current);
 }
 
 /// The Auto-Completion commands. False for any other command.
@@ -604,13 +869,17 @@ pub fn run(app: &mut App, id: i32) -> bool {
         }
         IDM_EDIT_FUNCCALLTIP => calltip(app),
         IDM_EDIT_FUNCCALLTIP_PREVIOUS | IDM_EDIT_FUNCCALLTIP_NEXT => {
-            if let Some(tip) = app.tab().view.lsp.calltip.as_mut() {
+            let view = &mut app.tab().view.lsp;
+            let tip = view.calltip.as_ref();
+            if let Some(tip) = tip.filter(|t| !t.signatures.is_empty()) {
                 let n = tip.signatures.len();
-                tip.current = if id == IDM_EDIT_FUNCCALLTIP_NEXT {
-                    (tip.current + 1) % n
+                let step = if id == IDM_EDIT_FUNCCALLTIP_NEXT {
+                    1
                 } else {
-                    (tip.current + n - 1) % n
+                    n - 1
                 };
+                let current = (tip.current + step) % n;
+                show_signature(view, current);
             }
         }
         _ => return false,
@@ -650,7 +919,15 @@ mod tests {
         assert_eq!(find(&python, "abs"), [("abs".to_string(), true)]);
         assert_eq!(find(&python, "ABS"), []);
         assert_eq!(find(&api("php.xml"), "ARRAY_MAP").len(), 1);
-        assert_eq!(api("lua.xml").name_chars, ".:");
+        assert_eq!(api("lua.xml").syntax.name_chars, ".:");
+        let call = Call {
+            name: "printf".into(),
+            full_name: "std.printf".into(),
+            ..Default::default()
+        };
+        let printf = &api("c.xml").overloads(&call)[0];
+        assert_eq!(printf.text, "int printf (const char *format, ...)");
+        assert_eq!(printf.params, Some(vec![(12, 30), (32, 35)]));
         // languages with other names than their files
         for language in ["javascript.js", "coffeescript", "latex", "baanc"] {
             assert!(built_in(language).is_some(), "{language}");
@@ -670,14 +947,48 @@ mod tests {
 
     #[test]
     fn signatures_of_definitions() {
+        assert!(signatures("a .. (b)", "").is_empty());
         let text =
             "fn add(a: i32, b: i32) -> i32 {}\nlet x = add(1, 2);\nint add(int a,\n    int b);\n";
         assert_eq!(
             signatures(text, "add"),
             ["add(a: i32, b: i32)", "add(int a, int b)"]
         );
-        let doc = Document::from_bytes(b"x = add(1, f(2), ");
-        assert_eq!(call_at(&doc, doc.len_chars()), Some((7, "add".to_string())));
+    }
+
+    #[test]
+    fn calls_at_the_caret() {
+        let syntax = Syntax {
+            name_chars: ".".into(),
+            ..Default::default()
+        };
+        let long = format!("// {}\nadd(1,\n ", "x".repeat(4100));
+        // the name, and the parameter
+        for (text, call) in [
+            ("x = add(1, f(2), ", "add 2"),
+            ("add(", "add 0"),
+            ("add(1, (2, 3), (4", "add 2"),
+            ("add(\"a, (b\", 'c,', ", "add 2"),
+            ("add(\"a, b", "add 0"),
+            ("add('a, b", "add 0"),
+            ("// don't\nfile.read(a,\n  b, ", "file.read 2"),
+            ("add([1, 2], ", "add 1"),
+            ("add(a[f(1, 2)], [3, ", "add 1"),
+            ("add(s .. (", "add 0"),
+            (long.as_str(), "add 1"),
+            ("add(1); ", ""),
+            ("add(1)", ""),
+            ("(1, ", ""),
+            ("if (a) { add(1, ", "add 1"),
+            ("each(list, function() { ", ""),
+            ("each(list, function() { f(1); }, ", "each 2"),
+        ] {
+            let doc = Document::from_bytes(text.as_bytes());
+            let found = calls_at(&doc, doc.len_chars(), &syntax);
+            let first = found.first();
+            let found = first.map_or(String::new(), |c| format!("{} {}", c.full_name, c.param));
+            assert_eq!(found, call, "{text}");
+        }
     }
 
     #[test]
