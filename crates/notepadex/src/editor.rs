@@ -2264,8 +2264,17 @@ fn show_editor(
             // top: without it the line before would show its last pixels
             // and count as the first line shown
             let y = origin.y + row as f32 * row_h + ui.spacing().item_spacing.y;
-            // (sideways the text stays where it is)
-            let x = origin.x + viewport.left() + ui.spacing().item_spacing.x;
+            // sideways the text stays where it is, or goes to the caret
+            let mut left = viewport.left();
+            if let Some((_, col)) = reveal {
+                let (caret, room) = (text_left + col as f32 * char_w, 4.0 * char_w);
+                if caret < left + gutter_w + room {
+                    left = (caret - text_left - room).max(0.0);
+                } else if caret > viewport.right() - side_w - room {
+                    left = caret + side_w + room - viewport.width();
+                }
+            }
+            let x = origin.x + left + ui.spacing().item_spacing.x;
             let target = Rect::from_min_size(pos2(x, y), viewport.size());
             ui.scroll_to_rect(target, Some(egui::Align::TOP));
         }

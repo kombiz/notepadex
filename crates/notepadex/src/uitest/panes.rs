@@ -37,6 +37,38 @@ fn views_scroll_both_ways_together() {
     });
 }
 
+/// Going to a line and to the caret at once, as the Function List does: the
+/// caret is on the screen, wherever the text was.
+#[test]
+fn going_to_a_line_shows_the_caret() {
+    isolated("panes::going_to_a_line_shows_the_caret", || {
+        let path = work_dir().join("a.txt");
+        std::fs::write(&path, format!("{}\n", "x".repeat(400)).repeat(200)).unwrap();
+        let mut ui = Ui::sized(false, &[path], egui::vec2(1000.0, 500.0));
+        for (from, column) in [(100, 2), (0, 300), (100, 130), (300, 395)] {
+            ui.app().tab().view.scroll_to_left = Some(from as f32);
+            ui.settle();
+            let at = ui.app().doc().line_start(50) + column;
+            ui.app().doc().set_caret(at, false);
+            let view = &mut ui.app().tab().view;
+            view.reveal_caret = true;
+            view.scroll_to_line = Some(45);
+            for _ in 0..60 {
+                ui.frame();
+            }
+            let view = &ui.app().tab().view;
+            let (left, columns) = (view.scroll_left, view.text_cols as f32);
+            let shown = left <= column as f32 && (column as f32) < left + columns;
+            assert!(shown, "{from} {column}: {left} and {columns}");
+            assert_eq!(view.visible_lines.0, 45, "{from} {column}");
+            // what is on the screen already does not move
+            if column == 130 {
+                assert_eq!(left.round(), from as f32);
+            }
+        }
+    });
+}
+
 /// Another document in one of the views is followed from where it is, and a
 /// text that fits stays.
 #[test]
