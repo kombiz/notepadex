@@ -159,3 +159,61 @@ fn function_completion_lists_functions() {
         assert_eq!(ui.app().tab().view.lsp.completion, None);
     });
 }
+
+/// Function Parameters Hint: the signatures from Notepad++'s files, with
+/// the parameter the caret is in.
+#[test]
+fn parameters_hint_follows_the_caret() {
+    isolated("autocomplete::parameters_hint_follows_the_caret", || {
+        let api = r#"<KeyWord name="spin" func="yes">
+            <Overload retVal="int"><Param name="int a" /></Overload>
+            <Overload retVal="int" descr="Turns.">
+              <Param name="int a" /><Param name="int b" /></Overload></KeyWord>
+            <KeyWord name="turn" func="yes"><Overload retVal="void" /></KeyWord>"#;
+        let mut ui = open(&[("a.c", ""), ("b.c", "")], ("c.xml", api));
+        ui.app().activate(0);
+        ui.settle();
+        // the signature on screen, its parameter in brackets
+        let hint = |ui: &mut Ui| {
+            let tip = ui.app().tab().view.lsp.calltip.clone()?;
+            let mut text: Vec<char> = tip.signatures[tip.current].chars().collect();
+            if let Some((a, b)) = tip.param {
+                text.insert(b, ']');
+                text.insert(a, '[');
+            }
+            Some(text.into_iter().collect::<String>())
+        };
+        let type_text = |ui: &mut Ui, text: &str| {
+            for c in text.chars() {
+                ui.type_text(&c.to_string());
+            }
+            hint(ui)
+        };
+        let one = Some("int spin ([int a])".to_string());
+        assert_eq!(type_text(&mut ui, "spin("), one);
+        let two = Some("int spin (int a, [int b])\nTurns.".to_string());
+        assert_eq!(type_text(&mut ui, "\", (\", "), two);
+        // a call in the call, and back
+        assert_eq!(type_text(&mut ui, "spin("), one);
+        assert_eq!(type_text(&mut ui, "1)"), two);
+        // each document has its own
+        ui.app().activate(1);
+        ui.settle();
+        assert_eq!(
+            type_text(&mut ui, "turn("),
+            Some("void turn ()".to_string())
+        );
+        ui.app().activate(0);
+        ui.settle();
+        assert_eq!(type_text(&mut ui, "2"), two);
+        ui.app().activate(1);
+        ui.settle();
+        assert_eq!(type_text(&mut ui, "3, "), Some("void turn ()".to_string()));
+        ui.app().activate(0);
+        ui.settle();
+        for key in [Key::Home, Key::End] {
+            ui.key(Modifiers::NONE, key);
+        }
+        assert_eq!(type_text(&mut ui, ")"), None);
+    });
+}

@@ -4000,12 +4000,15 @@ fn show_editor(
                 } else {
                     tip.signatures[tip.current].clone()
                 };
+                // a long description goes on in the next line
+                let width = (clip.right() - x - 8.0).clamp(300.0, 900.0);
                 // the parameter the caret is in, in bold blue
                 let skip = text.chars().count() - tip.signatures[tip.current].chars().count();
                 let galley = match tip.param {
                     Some((a, b)) if b > a => {
                         use egui::text::{LayoutJob, TextFormat};
                         let mut job = LayoutJob::default();
+                        job.wrap.max_width = width;
                         let chars: Vec<char> = text.chars().collect();
                         let (a, b) = ((a + skip).min(chars.len()), (b + skip).min(chars.len()));
                         let plain = TextFormat::simple(font.clone(), Color32::from_gray(0x20));
@@ -4017,7 +4020,7 @@ fn show_editor(
                         job.append(&part(b, chars.len()), 0.0, plain);
                         painter.layout_job(job)
                     }
-                    _ => painter.layout_no_wrap(text, font.clone(), Color32::from_gray(0x20)),
+                    _ => painter.layout(text, font.clone(), Color32::from_gray(0x20), width),
                 };
                 let r = Rect::from_min_size(pos2(x, y), galley.size() + vec2(8.0, 4.0));
                 painter.rect_filled(r, 0.0, Color32::from_rgb(0xFF, 0xFF, 0xE1));
