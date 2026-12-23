@@ -6,6 +6,7 @@ use super::{isolated, work_dir};
 /// The switches about files go with them; those about a window do not.
 #[test]
 fn a_second_launch_brings_its_switches() {
+    use crate::resources::cmd::IDM_VIEW_MONITORING;
     isolated("launch::a_second_launch_brings_its_switches", || {
         let file = |name: &str| {
             let path = work_dir().join(name);
@@ -18,11 +19,11 @@ fn a_second_launch_brings_its_switches() {
             std::slice::from_ref(&first),
             egui::vec2(900.0, 500.0),
         );
-        let mut launch = |files: &[&std::path::PathBuf], switches: &[&str]| {
+        let launch = |ui: &mut Ui, files: &[&std::path::PathBuf], switches: &[&str]| {
             let args = files.iter().map(|f| f.as_os_str().to_owned());
             let args = switches.iter().map(Into::into).chain(args);
             let launch = crate::platform::Launch::parse(args);
-            crate::cmdline::handed_over(ui.app(), &launch.files, &launch.switches);
+            crate::cmdline::handed_over(ui.app(), &launch.files, &launch.switches());
             ui.settle();
             let index = ui.app().active;
             let language = crate::lsp::language_of(ui.app(), index).name;
@@ -33,20 +34,56 @@ fn a_second_launch_brings_its_switches() {
         };
         let is =
             |name: &str, caret, language, read_only| (name.to_string(), caret, language, read_only);
-        let found = launch(&[&second], &["-n2", "-c3", "-lpython", "-ro"]);
+        let found = launch(&mut ui, &[&second], &["-n2", "-c3", "-lpython", "-ro"]);
         assert_eq!(found, is("second.txt", 6, "python", true));
         // a file that is open, and nothing left of the launch before
         assert_eq!(
-            launch(&[&first], &["-n3"]),
+            launch(&mut ui, &[&first], &["-n3"]),
             is("first.txt", 8, "normal", false)
         );
-        assert_eq!(launch(&[&first], &[]), is("first.txt", 8, "normal", false));
+        assert_eq!(
+            launch(&mut ui, &[&first], &[]),
+            is("first.txt", 8, "normal", false)
+        );
         // a file that does not open: the document in front stays as it is
         let gone = work_dir().join("no such file.txt");
-        let found = launch(&[&gone], &["-n1", "-ro"]);
+        let found = launch(&mut ui, &[&gone], &["-n1", "-ro"]);
         assert_eq!(found, is("first.txt", 8, "normal", false));
+        // changes that monitoring would lose, from the command line and the
+        // menu; it says so
+        ui.app().doc().replace_range(0, 0, "my ");
+        let ctx = ui.h.ctx.clone();
+        for menu in [false, true] {
+            match menu {
+                false => drop(launch(&mut ui, &[&first], &["-monitor"])),
+                true => ui.app().run_command(&ctx, IDM_VIEW_MONITORING),
+            }
+            ui.settle();
+            assert!(!ui.app().tab().view.monitoring && !ui.app().tab().view.read_only);
+            assert_eq!(ui.dialogs(), ["Monitoring problem"], "{menu}");
+            let ok = ui.seen().into_iter().find(|s| s.label == "OK").unwrap();
+            ui.click_at(ok.rect.center());
+        }
+        ui.app().doc().undo();
+        ui.app().doc().mark_clean();
+        launch(&mut ui, &[&first], &["-monitor"]);
+        assert!(ui.app().tab().view.monitoring && ui.app().tab().view.read_only);
+        ui.app().run_command(&ctx, IDM_VIEW_MONITORING);
+        // a session file that opens by its name brings other documents
+        let xml = format!(
+            r#"<NotepadPlus><Session activeView="0"><mainView activeIndex="0"><File filename="{}" /></mainView></Session></NotepadPlus>"#,
+            second.display()
+        );
+        let session = work_dir().join("a.session");
+        std::fs::write(&session, xml).unwrap();
+        let page = ui.app().dialogs.preference_page_mut("MISC.");
+        page.set_text("IDC_EDIT_SESSIONFILEEXT", "session");
+        ui.app().tab().view.read_only = false;
+        let found = launch(&mut ui, &[&session], &["-n2", "-lcpp"]);
+        assert_eq!((found.0.as_str(), found.2), ("second.txt", "python"));
         // switches of a window
         launch(
+            &mut ui,
             &[&first],
             &["-notabbar", "-titleAdd=other", "-fullReadOnly"],
         );

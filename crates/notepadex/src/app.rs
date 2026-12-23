@@ -700,7 +700,7 @@ impl App {
         for tab in self
             .tabs
             .iter_mut()
-            .filter(|t| t.view.monitoring && !t.doc.is_outside())
+            .filter(|t| t.view.monitoring && !t.doc.is_outside() && !t.doc.is_dirty())
         {
             // the log viewer follows the file itself
             if logs.is_on(tab.id) {

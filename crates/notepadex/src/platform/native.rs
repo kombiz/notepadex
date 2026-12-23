@@ -183,8 +183,6 @@ pub struct Launch {
     pub wait: bool,
     /// The other Notepad++ switches (crate::cmdline).
     pub cmdline: crate::cmdline::Options,
-    /// The switches as they came, for a running NotepadEX.
-    pub switches: Vec<String>,
 }
 
 impl Launch {
@@ -215,10 +213,7 @@ impl Launch {
                 Some("-multiInst") => launch.multi_inst = true,
                 Some("-nosession") => launch.no_session = true,
                 Some("-systemtray") => launch.system_tray = true,
-                Some(a @ crate::cmdline::FOLDERS_AS_WORKSPACE) => {
-                    launch.folders_as_workspace = true;
-                    launch.switches.push(a.to_string());
-                }
+                Some(crate::cmdline::FOLDERS_AS_WORKSPACE) => launch.folders_as_workspace = true,
                 // Notepad++'s plugin DLLs are not loaded
                 Some("-noPlugin") => {
                     crate::npp::DISABLED.store(true, std::sync::atomic::Ordering::Relaxed)
@@ -267,9 +262,7 @@ impl Launch {
                 Some(a) if a.starts_with('-') && a.len() > 1 => {
                     let a = a.to_string();
                     let mut next = || args.next().map(|n| n.to_string_lossy().into_owned());
-                    if launch.cmdline.take(&a, &mut next) {
-                        launch.switches.push(a);
-                    }
+                    launch.cmdline.take(&a, &mut next);
                 }
                 // a file on a server (crate::sftp), as it is
                 Some(a) if a.len() > 7 && a[..7].eq_ignore_ascii_case("sftp://") => {
@@ -302,6 +295,15 @@ impl Launch {
         self.session.is_none() && !self.new_window && !self.no_session
     }
 
+    /// The switches a running NotepadEX gets with the files.
+    pub fn switches(&self) -> Vec<String> {
+        let mut switches = self.cmdline.about_files().switches();
+        if self.folders_as_workspace {
+            switches.push(crate::cmdline::FOLDERS_AS_WORKSPACE.to_string());
+        }
+        switches
+    }
+
     /// Hands the files to the running NotepadEX. True when it took them:
     /// then this process has nothing more to do.
     pub fn hand_over(&self) -> bool {
@@ -321,7 +323,7 @@ impl Launch {
         let files = self.files.iter().map(|f| f.display().to_string()).collect();
         let request = nex_session::instance::Request {
             files,
-            switches: self.switches.clone(),
+            switches: self.switches(),
         };
         nex_session::instance::hand_over(&dir, &request)
     }
