@@ -75,6 +75,8 @@ impl Watch {
     /// Whether a question was answered in the main window. egui takes no
     /// focus under a modal, and counts it as open for one more frame.
     pub fn gives_keyboard_back(&mut self, ctx: &egui::Context) -> bool {
+        // (the next question has it)
+        self.answered &= !self.is_asking();
         if !self.answered {
             return false;
         }

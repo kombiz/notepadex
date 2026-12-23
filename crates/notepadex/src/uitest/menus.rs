@@ -746,6 +746,28 @@ fn nothing_goes_on_behind_a_question_about_a_file() {
             assert!(!asks(&ui), "Enter");
             ui.type_text("2");
             check(&mut ui, "Enter", "my 12apple");
+            // the next question, some frames after one, has the keyboard too
+            for frames in 0..4 {
+                ui.key(CTRL, Key::R);
+                ui.h.event(egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+                while ui.app().watch.is_asking() {
+                    ui.frame();
+                }
+                for _ in 0..frames {
+                    ui.frame();
+                }
+                crate::file_watch::reload_command(ui.app());
+                ui.settle();
+                assert!(asks(&ui), "asked again");
+                ui.key(Modifiers::NONE, Key::Enter);
+                assert!(!asks(&ui), "Enter in the next question, {frames}");
+            }
 
             let ctx = ui.h.ctx.clone();
             let steps = [
