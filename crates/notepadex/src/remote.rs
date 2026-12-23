@@ -748,15 +748,22 @@ fn fetch_script(dir: &str, q: &crate::find::Query) -> String {
     }
     .filter(|n| !n.is_empty() && !n.contains(['\n', '\r', '\0']) && n.is_ascii());
     let names = match needle {
-        // (`^` is the start of a line too: a few files too many)
-        Some(n) => format!(
-            "files=$(cat); each() {{ printf '%s\\n' \"$files\" | tr '\\n' '\\000' | xargs -0 \"$@\" 2>/dev/null; }}; \
-             {{ each grep -l -F {}-e {} --; \
-             LC_ALL=C; export LC_ALL; \
-             each grep -l -e \"^$(printf '\\377\\376')\" -e \"^$(printf '\\376\\377')\" --; }} | sort -u | ",
-            if q.match_case { "" } else { "-i " },
-            quote(&n)
-        ),
+        // the names go through in portions, however many there are; `$1` is
+        // the text (`^` is the start of a line too: a few files too many)
+        Some(n) => {
+            let find = format!(
+                "text=$1; shift; grep -l -F {}-e \"$text\" -- \"$@\"; \
+                 LC_ALL=C; export LC_ALL; \
+                 grep -l -e \"^$(printf '\\377\\376')\" -e \"^$(printf '\\376\\377')\" -- \"$@\"",
+                if q.match_case { "" } else { "-i " },
+            );
+            // (sorted by bytes: other orders take some names for the same)
+            format!(
+                "tr '\\n' '\\000' | xargs -0 sh -c {} sh {} 2>/dev/null | LC_ALL=C sort -u | ",
+                quote(&find),
+                quote(&n)
+            )
+        }
         None => String::new(),
     };
     format!(
@@ -809,9 +816,11 @@ mod tests {
     fn narrows_plain_searches_on_the_server() {
         use crate::find::{Mode, Query};
         let plain = fetch_script("/srv", &Query::plain("it's", false, false));
-        assert!(plain.contains("grep -l -F -i -e 'it'\\''s' --"), "{plain}");
+        assert!(plain.contains("grep -l -F -i -e "), "{plain}");
+        assert!(plain.contains(" sh 'it'\\''s' 2>"), "{plain}");
         let cased = fetch_script("/srv", &Query::plain("x", true, false));
-        assert!(cased.contains("grep -l -F -e x --"), "{cased}");
+        assert!(cased.contains("grep -l -F -e "), "{cased}");
+        assert!(cased.contains(" sh x 2>"), "{cased}");
         for q in [
             Query {
                 text: "a.*b".into(),
@@ -848,8 +857,12 @@ mod tests {
             ("other.txt", b"a pear \xFF\xFE".to_vec()),
             ("sub dir/it's le.txt", utf16([0xFF, 0xFE], u16::to_le_bytes)),
             ("be.txt", utf16([0xFE, 0xFF], u16::to_be_bytes)),
+            // the same name to `sort` in some languages
+            ("\u{560}.txt", b"a plum".to_vec()),
+            ("\u{588}.txt", b"a plum".to_vec()),
         ];
-        let mut names = String::new();
+        // more names than fit in one argument
+        let mut names: String = (0..6000).map(|n| format!("./no such file {n}\n")).collect();
         for (name, bytes) in &files {
             std::fs::write(dir.join(name), bytes).unwrap();
             names += &format!("./{name}\n");
@@ -858,6 +871,7 @@ mod tests {
             let mut child = Command::new("sh")
                 .arg("-c")
                 .arg(fetch_script(&dir.to_string_lossy(), q))
+                .env("LC_ALL", "en_US.UTF-8")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -880,8 +894,9 @@ mod tests {
         let found = sent(&Query::plain("apple", false, false));
         assert_eq!(found, [marked[0], "plain.txt", marked[1], "upper.txt"]);
         assert_eq!(sent(&Query::plain("nowhere", true, false)), marked);
+        assert_eq!(sent(&Query::plain("a plum", true, false)).len(), 4);
         // letters outside ASCII are looked for here, in every file
-        assert_eq!(sent(&Query::plain("\u{e9}", true, false)).len(), 5);
+        assert_eq!(sent(&Query::plain("\u{e9}", true, false)).len(), 7);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
