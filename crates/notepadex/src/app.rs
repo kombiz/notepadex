@@ -4435,7 +4435,12 @@ impl App {
                     });
                     let index = self.active.min(self.tabs.len() - 1);
                     self.guarded_pane(ui, index, commands);
+                    // (nothing to scroll together)
                     self.views.side_by_side.clear();
+                    self.views.last_left = None;
+                    for tab in &mut self.tabs {
+                        tab.view.scroll_to_left = None;
+                    }
                     return;
                 }
                 // the views side by side and one above the other, with
