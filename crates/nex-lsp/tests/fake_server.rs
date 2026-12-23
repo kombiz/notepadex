@@ -852,3 +852,27 @@ fn the_next_program_is_used_when_one_does_not_start() {
     drop(m);
     remove_dir(&dir);
 }
+
+/// With `"enabled": false` no server is said to be missing, until somebody
+/// asks for one. (MATLAB's has no installer, so nothing is fetched here.)
+#[test]
+fn no_server_is_missing_when_all_are_off() {
+    let m = LspManager::new(Config::parse(r#"{"enabled": false}"#).unwrap(), || {});
+    let path = std::env::temp_dir().join("off.m");
+    let language = nex_core::lang::LANGUAGES
+        .iter()
+        .find(|l| l.name == "matlab");
+    m.send(Command::Open {
+        doc: 1,
+        path,
+        language: language.unwrap(),
+        text: "x = 1\n".into(),
+    });
+    let state = || match next(&m, |e| matches!(e, Event::Status { .. })) {
+        Event::Status { state, .. } => state,
+        _ => unreachable!(),
+    };
+    assert_eq!(state(), ServerState::NoServer);
+    m.send(Command::Install { doc: 1 });
+    assert!(matches!(state(), ServerState::Missing { .. }));
+}

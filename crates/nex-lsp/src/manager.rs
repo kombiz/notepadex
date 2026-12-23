@@ -1822,7 +1822,16 @@ impl Worker {
         self.emit(Event::Diagnostics { doc, items });
     }
 
+    /// The state of a document no server runs for. With all of them off
+    /// none is missing.
     fn missing_state(&self, language: &str) -> ServerState {
+        match self.config.disabled {
+            true => ServerState::NoServer,
+            false => self.missing_server(language),
+        }
+    }
+
+    fn missing_server(&self, language: &str) -> ServerState {
         let ids = self.config.candidates(language);
         let ids: Vec<&String> = ids.iter().filter(|id| !self.config.is_addon(id)).collect();
         let Some(first) = ids.first() else {
@@ -2646,7 +2655,7 @@ impl Worker {
 
     fn install(&mut self, doc: DocId) {
         let Some(d) = self.docs.get(&doc) else { return };
-        let state = self.missing_state(d.language());
+        let state = self.missing_server(d.language());
         let ServerState::Missing {
             server,
             installable: true,

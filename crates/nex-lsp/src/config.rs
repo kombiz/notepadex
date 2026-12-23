@@ -477,9 +477,11 @@ impl Config {
     }
 
     /// Whether missing servers are installed without asking
-    /// (`"auto_install"` in lsp.json).
+    /// (`"auto_install"` in lsp.json). With all servers off none is missing.
     pub fn auto_install(&self) -> bool {
-        self.install_dir.is_some() && self.options.get("auto_install") != Some(&false)
+        !self.disabled
+            && self.install_dir.is_some()
+            && self.options.get("auto_install") != Some(&false)
     }
 }
 
@@ -613,6 +615,20 @@ fn folder_id(root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installs_nothing_when_servers_are_off() {
+        for (json, installs) in [
+            ("{}", true),
+            (r#"{"auto_install": false}"#, false),
+            (r#"{"enabled": false}"#, false),
+            (r#"{"enabled": false, "auto_install": true}"#, false),
+        ] {
+            let mut config = Config::parse(json).unwrap();
+            config.install_dir = Some("lsp".into());
+            assert_eq!(config.auto_install(), installs, "{json}");
+        }
+    }
 
     #[test]
     fn overrides() {
