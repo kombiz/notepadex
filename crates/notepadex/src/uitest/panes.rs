@@ -69,6 +69,47 @@ fn going_to_a_line_shows_the_caret() {
     });
 }
 
+/// Vim's Ctrl+D and `z.` go to the start of a line: it is on the screen.
+#[test]
+fn vim_scrolls_with_the_caret_in_sight() {
+    isolated("panes::vim_scrolls_with_the_caret_in_sight", || {
+        let path = work_dir().join("a.txt");
+        std::fs::write(&path, format!("{}\n", "x".repeat(400)).repeat(200)).unwrap();
+        let mut ui = Ui::sized(false, &[path], egui::vec2(1000.0, 500.0));
+        let page = ui.app().dialogs.preference_page_mut(crate::vim::PAGE);
+        page.set_checked(crate::vim::VIM_ENABLE, true);
+        page.set_checked(crate::vim::VIM_CTRL, true);
+        for keys in ["ctrl+d", "z."] {
+            let at = ui.app().doc().line_start(50) + 200;
+            ui.app().doc().set_caret(at, false);
+            ui.app().tab().view.reveal_caret = true;
+            ui.app().tab().view.focus = true;
+            for _ in 0..60 {
+                ui.frame();
+            }
+            assert!(ui.app().tab().view.scroll_left > 50.0, "{keys}");
+            match keys {
+                "z." => ui.type_text(keys),
+                _ => {
+                    let ctrl = egui::Modifiers {
+                        ctrl: true,
+                        command: true,
+                        ..Default::default()
+                    };
+                    ui.key(ctrl, egui::Key::D);
+                }
+            }
+            for _ in 0..60 {
+                ui.frame();
+            }
+            let doc = ui.app().doc();
+            let column = doc.sel.caret - doc.line_start(doc.line_of(doc.sel.caret));
+            assert_eq!(column, 0, "{keys}: did it run?");
+            assert_eq!(ui.app().tab().view.scroll_left, 0.0, "{keys}");
+        }
+    });
+}
+
 /// Another document in one of the views is followed from where it is, and a
 /// text that fits stays.
 #[test]
