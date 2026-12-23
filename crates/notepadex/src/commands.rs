@@ -482,27 +482,7 @@ impl App {
             // ----- File ----------------------------------------------------
             IDM_FILE_NEW => self.new_document(),
             IDM_FILE_OPEN => crate::platform::open_dialog(self),
-            IDM_FILE_RELOAD => {
-                if let Some(path) = self.tab().doc.path.clone() {
-                    #[cfg(target_arch = "wasm32")]
-                    if crate::platform::web_fs::wait_for(&path, move |app| {
-                        app.pending_commands.push(IDM_FILE_RELOAD)
-                    }) {
-                        return;
-                    }
-                    match crate::editorconfig::load(self, &path) {
-                        Ok(doc) => {
-                            let tab = self.tab();
-                            let caret = tab.doc.sel.caret;
-                            tab.doc = doc;
-                            tab.doc.set_caret(caret, false);
-                            let id = tab.id;
-                            self.watch.synced(id, path);
-                        }
-                        Err(e) => self.dialogs.message("Reload failed", e.to_string()),
-                    }
-                }
-            }
+            IDM_FILE_RELOAD => crate::file_watch::reload_command(self),
             IDM_FILE_SAVE => {
                 // format on save: the save follows the formatting
                 let formatting = crate::formatters::format_before_save(self, ctx, active);

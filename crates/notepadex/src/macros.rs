@@ -147,6 +147,10 @@ impl App {
     pub fn play_steps(&mut self, ctx: &egui::Context, steps: &[Step]) {
         let settings = self.settings;
         for step in steps {
+            // what follows is for the answer to decide
+            if self.watch.is_asking() {
+                break;
+            }
             match step {
                 // the next step waits for what the script does
                 Step::Command(id) if crate::scripts::is_script(*id) => {

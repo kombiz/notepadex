@@ -3974,12 +3974,13 @@ impl App {
         crate::a11y::window(&ctx, &self.title, false, false);
         crate::a11y::live_region(&ctx);
         // dialogs in windows of their own: a modal one keeps the keys
-        crate::os_window::begin_frame(&ctx, frame);
+        crate::os_window::begin_frame(&ctx, frame, self.watch.is_asking());
         // Notepad++ plugins: loaded on the first frame, told what changed
         crate::npp::frame(self, &ctx, frame);
 
         // Preferences > MISC.: "Close to system tray" hides the window.
         let close_requested = ctx.input(|i| i.viewport().close_requested())
+            && !crate::file_watch::holds_window(self, &ctx)
             && !crate::tray::intercept_close(self, &ctx);
         // Window close button. Unsaved documents stay in the session of the
         // last window; otherwise they are asked about first.
@@ -4014,7 +4015,9 @@ impl App {
         crate::file_prefs::poll(self);
 
         let mut commands = std::mem::take(&mut self.pending_commands);
-        let modal_open = !self.close_queue.is_empty() || crate::os_window::modal_open();
+        let modal_open = !self.close_queue.is_empty()
+            || crate::os_window::modal_open()
+            || self.watch.is_asking();
         // Ctrl+Shift+P opens the command palette, as in VS Code (unless
         // Title Bar > Command Palette > Disable: the key is then free for
         // the Shortcut Mapper, Macro > Playback as in Notepad++).
@@ -4175,7 +4178,7 @@ impl App {
         // config.xml: Preferences and View toggles that changed
         crate::config::Config::autosave(self, &ctx, close_requested);
         // a modal dialog's window covers the main window
-        if crate::os_window::end_frame(&ctx) {
+        if crate::os_window::end_frame(&ctx) | self.watch.gives_keyboard_back(&ctx) {
             // a dialog in the main window closed: back to the editor
             self.tab().view.focus = true;
         }

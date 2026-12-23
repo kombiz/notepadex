@@ -138,8 +138,9 @@ pub fn native(ctx: &egui::Context) -> bool {
 }
 
 /// Call at the start of the main window's frame: a modal dialog open in
-/// the last frame keeps the keys from the main window.
-pub fn begin_frame(ctx: &egui::Context, frame: &eframe::Frame) {
+/// the last frame keeps the keys from the main window, and so does one that
+/// opens in this frame (`opens`).
+pub fn begin_frame(ctx: &egui::Context, frame: &eframe::Frame, opens: bool) {
     #[cfg(windows)]
     with(|r| r.win.set_main(frame));
     #[cfg(not(windows))]
@@ -149,7 +150,7 @@ pub fn begin_frame(ctx: &egui::Context, frame: &eframe::Frame) {
         r.shown = std::mem::take(&mut r.shown_now);
         r.modal
     });
-    if modal.is_some() && native(ctx) {
+    if (modal.is_some() || opens) && native(ctx) {
         ctx.input_mut(swallow_keys);
     }
 }
