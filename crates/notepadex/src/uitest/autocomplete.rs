@@ -160,6 +160,28 @@ fn function_completion_lists_functions() {
     });
 }
 
+/// The list of a document is gone after another one had a list.
+#[test]
+fn each_document_has_its_own_list() {
+    isolated("autocomplete::each_document_has_its_own_list", || {
+        let files = [
+            ("a.php", "array_mango array_ma"),
+            ("b.txt", "alpha alpine al"),
+        ];
+        let mut ui = open(&files, ("none.xml", ""));
+        for (index, key) in [(0, Key::Space), (1, Key::Enter)] {
+            ui.app().activate(index);
+            ui.settle();
+            ui.key(CTRL, Key::End);
+            ui.key(CTRL, key);
+            assert!(ui.app().tab().view.lsp.completion.is_some(), "{index}");
+        }
+        ui.app().activate(0);
+        ui.settle();
+        assert_eq!(ui.app().tab().view.lsp.completion, None);
+    });
+}
+
 /// Function Parameters Hint: the signatures from Notepad++'s files, with
 /// the parameter the caret is in.
 #[test]

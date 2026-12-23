@@ -27,8 +27,8 @@ pub enum Source {
 #[derive(Debug, Default)]
 pub struct AutoComplete {
     pub source: Source,
-    /// The document's revision and the caret the list is of.
-    at: (u64, usize),
+    /// The tab, the document's revision and the caret the list is of.
+    at: (u64, u64, usize),
     /// What [`functions`] found for a language, by its name.
     functions: Option<(&'static str, Rc<Functions>)>,
     /// The Function Parameters Hint on screen, when it was made here.
@@ -418,7 +418,7 @@ fn show(app: &mut App, source: Source, insert_single: bool) -> bool {
         tab.view.lsp.completion = None;
         return true;
     }
-    let at = (tab.doc.revision(), tab.doc.sel.caret);
+    let at = (tab.id, tab.doc.revision(), tab.doc.sel.caret);
     app.autocomplete.source = source;
     app.autocomplete.at = at;
     let tab = app.tab();
@@ -523,10 +523,15 @@ pub fn frame(app: &mut App) {
 fn follows(app: &mut App, index: usize) -> bool {
     let tab = &mut app.tabs[index];
     let (doc, view) = (&tab.doc, &mut tab.view.lsp);
-    if (doc.revision(), doc.sel.caret) == app.autocomplete.at && doc.sel.is_empty() {
+    let at = (tab.id, doc.revision(), doc.sel.caret);
+    if at == app.autocomplete.at && doc.sel.is_empty() {
         return true;
     }
     view.accept = None;
+    // another document had a list since, maybe of another source
+    if app.autocomplete.at.0 != tab.id {
+        return false;
+    }
     // (a typed letter makes a new list)
     if view.typed.is_some() {
         return true;
