@@ -15,8 +15,8 @@
 //! file boxes are kept in ([`outside`], crate `nex-dialogs`).
 
 mod cases;
-mod cmdline;
 mod driver;
+mod launch;
 mod menus;
 mod raster;
 

@@ -6,7 +6,7 @@ use super::{isolated, work_dir};
 /// The switches about files go with them; those about a window do not.
 #[test]
 fn a_second_launch_brings_its_switches() {
-    isolated("cmdline::a_second_launch_brings_its_switches", || {
+    isolated("launch::a_second_launch_brings_its_switches", || {
         let file = |name: &str| {
             let path = work_dir().join(name);
             std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
