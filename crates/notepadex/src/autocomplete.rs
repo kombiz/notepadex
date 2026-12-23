@@ -1,5 +1,5 @@
 //! Edit > Auto-Completion without a language server: Function Completion
-//! (the language's keywords), Word Completion (the words of the
+//! (the language's functions and keywords), Word Completion (the words of the
 //! document), Path Completion, and the Function Parameters Hint with its
 //! previous/next signature. Preferences > Auto-Completion decides what
 //! opens on its own while typing.
@@ -9,11 +9,13 @@ use crate::lsp::is_word_char;
 use crate::lsp_ui::{CallTip, CompletionEntry, CompletionList};
 use crate::resources::cmd::*;
 use nex_core::Document;
+use std::rc::Rc;
 
 /// Where the entries of the list come from.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Source {
-    /// The keywords of the language (Notepad++'s function completion).
+    /// The functions and keywords of the language (Notepad++'s function
+    /// completion).
     #[default]
     Keywords,
     Words,
@@ -24,26 +26,103 @@ pub enum Source {
 #[derive(Debug, Default)]
 pub struct AutoComplete {
     pub source: Source,
+    /// What [`functions`] found for a language, by its name.
+    functions: Option<(&'static str, Rc<Functions>)>,
+}
+
+/// An entry of the list, and whether it is a function.
+type Entry = (String, bool);
+
+/// The functions and keywords of a language, sorted.
+#[derive(Debug, Default)]
+struct Functions {
+    /// Whether `PRI` finds `print`.
+    ignore_case: bool,
+    entries: Vec<Entry>,
 }
 
 const PAGE: &str = "Auto-Completion";
 const MAX_ENTRIES: usize = 500;
 
-/// The keywords of a language, from langs.model.xml.
-fn keywords(app: &App) -> Vec<String> {
+/// Notepad++'s autoCompletion/<language>.xml: the user's, from the
+/// `autoCompletion` folder of the settings, else the one built in.
+fn api_file(language: &str) -> Option<String> {
+    let name = match language {
+        "javascript.js" => "javascript",
+        "coffeescript" => "coffee",
+        other => other,
+    };
+    let file = format!("{name}.xml");
+    // (a user defined language can have any name)
+    #[cfg(not(target_arch = "wasm32"))]
+    if !name.contains(['/', '\\']) {
+        let user = crate::app::config_dir().join("autoCompletion").join(&file);
+        if let Ok(text) = std::fs::read_to_string(user) {
+            return Some(text);
+        }
+    }
+    let (_, packed) = crate::resources::AUTO_COMPLETIONS
+        .iter()
+        .find(|(f, _)| f.eq_ignore_ascii_case(&file))?;
+    String::from_utf8(miniz_oxide::inflate::decompress_to_vec(packed).ok()?).ok()
+}
+
+fn parse_api(xml: &str) -> Option<Functions> {
+    let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).ok()?;
+    let all = doc.descendants();
+    let api = { all }.find(|n| n.has_tag_name("AutoComplete"))?;
+    let environment = api.children().find(|n| n.has_tag_name("Environment"));
+    let words = api.children().filter(|n| n.has_tag_name("KeyWord"));
+    Some(Functions {
+        ignore_case: environment.and_then(|e| e.attribute("ignoreCase")) != Some("no"),
+        entries: words
+            .filter_map(|w| {
+                let name = w.attribute("name").filter(|n| !n.is_empty())?;
+                Some((name.to_string(), w.attribute("func") == Some("yes")))
+            })
+            .collect(),
+    })
+}
+
+/// The functions and keywords of the active document's language: those of
+/// its API file, and the keywords it is highlighted with.
+fn functions(app: &mut App) -> Rc<Functions> {
     let index = app.active.min(app.tabs.len() - 1);
-    let lang = crate::lsp::language_of(app, index);
-    let mut out: Vec<String> = crate::styler::language_model(lang.name)
-        .map(|(_, lists)| {
-            lists
-                .iter()
-                .flat_map(|(_, words)| words.split_whitespace().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort();
-    out.dedup();
-    out
+    let language = crate::lsp::language_of(app, index).name;
+    if let Some((name, functions)) = &app.autocomplete.functions {
+        if *name == language {
+            return functions.clone();
+        }
+    }
+    let api = api_file(language).and_then(|xml| parse_api(&xml));
+    let mut found = api.unwrap_or(Functions {
+        ignore_case: true,
+        entries: Vec::new(),
+    });
+    let ignore_case = found.ignore_case;
+    let key = |name: &str| match ignore_case {
+        true => name.to_lowercase(),
+        false => name.to_string(),
+    };
+    let mut known: std::collections::HashSet<String> =
+        found.entries.iter().map(|(name, _)| key(name)).collect();
+    if let Some((_, lists)) = crate::styler::language_model(language) {
+        for word in lists.iter().flat_map(|(_, words)| words.split_whitespace()) {
+            if known.insert(key(word)) {
+                found.entries.push((word.to_string(), false));
+            }
+        }
+    }
+    sort(&mut found.entries);
+    let found = Rc::new(found);
+    app.autocomplete.functions = Some((language, found.clone()));
+    found
+}
+
+/// Sorts the entries and drops those there twice; a function stays one.
+fn sort(entries: &mut Vec<Entry>) {
+    entries.sort_by_cached_key(|(name, function)| (name.to_lowercase(), name.clone(), !function));
+    entries.dedup_by(|b, a| a.0 == b.0);
 }
 
 /// The words of `doc` that start with `prefix` (and are longer).
@@ -129,7 +208,9 @@ fn path_entries(_doc: &Document, _dir: &str, _partial: &str) -> Vec<String> {
 }
 
 /// The entries of `source` for the word before the caret, and its start.
-fn entries(app: &App, source: Source) -> (usize, Vec<String>) {
+fn entries(app: &mut App, source: Source) -> (usize, Vec<Entry>) {
+    let functions = functions(app);
+    let words_only = |names: Vec<String>| names.into_iter().map(|n| (n, false)).collect();
     let tab = &app.tabs[app.active.min(app.tabs.len() - 1)];
     let doc = &tab.doc;
     let caret = doc.sel.caret;
@@ -137,7 +218,7 @@ fn entries(app: &App, source: Source) -> (usize, Vec<String>) {
     let ignore_numbers = page.checked("IDD_AUTOC_IGNORENUMBERS");
     if source == Source::Path {
         return match path_before(doc, caret) {
-            Some((start, dir, partial)) => (start, path_entries(doc, &dir, &partial)),
+            Some((start, dir, partial)) => (start, words_only(path_entries(doc, &dir, &partial))),
             None => (caret, Vec::new()),
         };
     }
@@ -146,17 +227,18 @@ fn entries(app: &App, source: Source) -> (usize, Vec<String>) {
     let mut list = Vec::new();
     if matches!(source, Source::Keywords | Source::Both) {
         let lower = prefix.to_lowercase();
-        list.extend(
-            keywords(app)
-                .into_iter()
-                .filter(|k| k.to_lowercase().starts_with(&lower) && *k != prefix),
-        );
+        let starts = |name: &str| match functions.ignore_case {
+            true => name.to_lowercase().starts_with(&lower),
+            false => name.starts_with(&prefix),
+        };
+        let found = functions.entries.iter();
+        list.extend(found.filter(|(n, _)| starts(n) && *n != prefix).cloned());
     }
     if matches!(source, Source::Words | Source::Both) {
-        list.extend(words(doc, &prefix, ignore_numbers));
+        let words: Vec<Entry> = words_only(words(doc, &prefix, ignore_numbers));
+        list.extend(words);
     }
-    list.sort_by_key(|w| w.to_lowercase());
-    list.dedup();
+    sort(&mut list);
     (start, list)
 }
 
@@ -171,8 +253,8 @@ fn show(app: &mut App, source: Source, insert_single: bool) -> bool {
     }
     if insert_single && list.len() == 1 {
         let caret = tab.doc.sel.caret;
-        tab.doc.replace_range(start, caret, &list[0]);
-        let to = start + list[0].chars().count();
+        tab.doc.replace_range(start, caret, &list[0].0);
+        let to = start + list[0].0.chars().count();
         tab.doc.set_caret(to, false);
         tab.view.lsp.completion = None;
         return true;
@@ -182,10 +264,11 @@ fn show(app: &mut App, source: Source, insert_single: bool) -> bool {
     tab.view.lsp.completion = Some(CompletionList {
         entries: list
             .into_iter()
-            .map(|label| CompletionEntry {
+            .map(|(label, function)| CompletionEntry {
                 label,
                 detail: None,
-                kind: None,
+                // CompletionItemKind.Function
+                kind: function.then_some(3),
                 styled: None,
                 deprecated: false,
             })
@@ -211,12 +294,13 @@ pub fn frame(app: &mut App) {
         return;
     }
     let tab_id = app.tabs[index].id;
-    let local = app.tabs[index]
-        .view
-        .lsp
-        .completion
-        .as_ref()
-        .is_some_and(|c| c.local);
+    let tab = &mut app.tabs[index];
+    let (doc, list) = (&tab.doc, &mut tab.view.lsp.completion);
+    // the caret left the word
+    let caret = doc.sel.caret;
+    let away = |start: usize| caret < start || doc.line_of(caret) != doc.line_of(start);
+    list.take_if(|c| c.local && away(c.word_start));
+    let local = list.as_ref().is_some_and(|c| c.local);
     let page = app.dialogs.preference_page(PAGE);
     let hint_on_input = page.checked("IDD_FUNC_CHECK");
     let auto = page.checked("IDD_AUTOC_ENABLECHECK");
@@ -417,7 +501,7 @@ fn calltip(app: &mut App) {
 pub fn run(app: &mut App, id: i32) -> bool {
     match id {
         IDM_EDIT_AUTOCOMPLETE => {
-            // the language's keywords, or the words when it has none
+            // the language's functions, or the words when it has none
             if !show(app, Source::Keywords, false) {
                 show(app, Source::Words, false);
             }
@@ -453,6 +537,26 @@ mod tests {
         let doc = Document::from_bytes(b"alpha alphabet beta alpha 123 al");
         assert_eq!(words(&doc, "al", false), ["alpha", "alphabet"]);
         assert!(!words(&doc, "", true).contains(&"123".to_string()));
+    }
+
+    #[test]
+    fn functions_of_the_languages() {
+        let has = |api: &Functions, name: &str, function: bool| {
+            (api.entries.iter()).any(|(n, f)| n == name && *f == function)
+        };
+        for (file, _) in crate::resources::AUTO_COMPLETIONS {
+            let api = api_file(file.trim_end_matches(".xml")).and_then(|xml| parse_api(&xml));
+            assert!(api.is_some_and(|a| !a.entries.is_empty()), "{file}");
+        }
+        let api = |language: &str| parse_api(&api_file(language).unwrap()).unwrap();
+        let python = api("python");
+        assert!(!python.ignore_case && has(&python, "abs", true));
+        assert!(has(&api("cpp"), "class", false) && api("sql").ignore_case);
+        // these files have other names than their languages
+        for language in ["javascript.js", "coffeescript", "baanc"] {
+            assert!(!api(language).entries.is_empty(), "{language}");
+        }
+        assert!(api_file("../python").is_none() && api_file("normal").is_none());
     }
 
     #[test]

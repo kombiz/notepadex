@@ -1074,7 +1074,8 @@ fn refresh_completion(app: &mut App, ctx: &egui::Context) {
     };
     let tab = &mut app.tabs[index];
     let Some(c) = n.completion.as_mut() else {
-        tab.view.lsp.completion = None;
+        // (crate::autocomplete looks after its own list)
+        tab.view.lsp.completion.take_if(|list| !list.local);
         return;
     };
     let caret = tab.doc.sel.caret;
