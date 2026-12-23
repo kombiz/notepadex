@@ -140,8 +140,13 @@ fn a_clone_in_the_session_and_the_watch() {
         assert_eq!(read_only(&mut ui), 0, "monitored");
         // the file grows, and the document goes back to the first tab
         std::fs::write(&path, "apple pear").unwrap();
-        ui.settle();
-        assert_eq!(ui.text(), "apple pear");
+        // (a thread reads it)
+        let started = std::time::Instant::now();
+        while ui.text() != "apple pear" {
+            assert!(started.elapsed().as_secs() < 30, "{}", ui.text());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            ui.settle();
+        }
         let holder = ui.app().tab().id;
         let known = ui.app().watch.stamp(holder);
         ui.app().run_command(&ctx, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);

@@ -2556,7 +2556,8 @@ fn show_editor(
         true => ui.spacing().scroll.allocated_width(),
         false => 0.0,
     };
-    let at_once = scroll_to.filter(|_| std::mem::take(&mut view.scroll_at_once));
+    let now = std::mem::take(&mut view.scroll_at_once);
+    let at_once = scroll_to.filter(|_| now);
     let scroll_to = scroll_to.filter(|_| at_once.is_none());
     if let Some(row) = view.map.scroll_to.take() {
         area = area.vertical_scroll_offset(row * row_h);
