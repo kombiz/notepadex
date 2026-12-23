@@ -478,11 +478,13 @@ fn file_name(path: &Path) -> String {
 impl Opened {
     fn new(app: &App) -> Opened {
         // (Save As and sessions keep a path as it was given; of two tabs with
-        // one file, the one that names it so counts)
+        // one file, the one that names it so counts, or else the first, as
+        // in `tab_with`: the last one put in the map stays)
         let tabs = app.tabs.iter().filter(|t| !t.split.shadow);
         let mut tabs: Vec<_> = tabs
             .filter_map(|t| Some((t, real(t.doc.path.as_deref()?))))
             .collect();
+        tabs.reverse();
         tabs.sort_by_key(|(t, real)| t.doc.path.as_ref() == Some(real));
         let docs: HashMap<_, _> = tabs
             .into_iter()

@@ -4731,6 +4731,10 @@ impl App {
                             let Some(o) = crate::views::shown_in(self, w).filter(|_| w != v) else {
                                 continue;
                             };
+                            // the two sides of a comparison stay together
+                            if self.compares.contains_key(&self.tabs[o].id) {
+                                continue;
+                            }
                             let t = self.tabs[o].view.visible_lines.0 as isize;
                             let to = (t + top as isize - last as isize).max(0) as usize;
                             // (an animation would be behind at the next line)
@@ -4763,6 +4767,9 @@ impl App {
                 let last = self.views.last_left.replace((id, left));
                 if self.sync_scroll.1 && last.is_some_and(|(i, l)| i == id && l != left) {
                     for i in shown.into_iter().filter(|&i| i != focused) {
+                        if self.compares.contains_key(&self.tabs[i].id) {
+                            continue;
+                        }
                         let other = &mut self.tabs[i].view;
                         other.scroll_to_left = Some(other.sync_left + moved);
                         ctx.request_repaint();

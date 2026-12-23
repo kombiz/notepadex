@@ -299,3 +299,32 @@ fn a_clone_of_a_log() {
         assert_eq!(state(&mut ui, log), (false, false), "no log any more");
     });
 }
+
+/// Closing a log does not read its file again over changes made in the
+/// other view.
+#[test]
+fn a_log_closed_over_changes() {
+    isolated("clones::a_log_closed_over_changes", || {
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple\n").unwrap();
+        let mut ui = Ui::sized(
+            false,
+            std::slice::from_ref(&path),
+            egui::vec2(1400.0, 900.0),
+        );
+        let ctx = ui.h.ctx.clone();
+        let run = |ui: &mut Ui, id: i32| {
+            ui.app().run_command(&ctx, id);
+            ui.settle();
+        };
+        run(&mut ui, crate::log_viewer::CMD_LOG_VIEWER);
+        run(&mut ui, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+        ui.app().doc().replace_range(0, 0, "my ");
+        run(&mut ui, IDM_VIEW_CLONE_TO_ANOTHER_VIEW);
+        std::fs::write(&path, "apple\npear\n").unwrap();
+        ui.app()
+            .run_command(&ctx, crate::log_viewer::CMD_LOG_VIEWER);
+        let texts: Vec<_> = ui.app().tabs.iter().map(|t| t.doc.text()).collect();
+        assert!(texts.contains(&"my apple\n".to_string()), "{texts:?}");
+    });
+}

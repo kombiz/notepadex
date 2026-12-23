@@ -272,6 +272,39 @@ fn replace_takes_the_tab_named_so() {
     });
 }
 
+/// A file open in two tabs, neither by its own name: what the window lists
+/// is of the tab that is changed.
+#[test]
+fn replace_lists_the_tab_it_changes() {
+    isolated("search::replace_lists_the_tab_it_changes", || {
+        let dir = work_dir();
+        let files = ["text.txt", "other.txt"].map(|name| dir.join(name));
+        for file in &files {
+            std::fs::write(file, "apple").unwrap();
+        }
+        let mut ui = Ui::sized(false, &files, egui::vec2(1400.0, 900.0));
+        let detour = dir.join("..").join("work");
+        let longer = detour.join("..").join("work");
+        for (i, (folder, text)) in [(&detour, " one"), (&longer, " two")].iter().enumerate() {
+            let doc = &mut ui.app().tabs[i].doc;
+            doc.path = Some(folder.join("text.txt"));
+            doc.replace_range(5, 5, text);
+        }
+        // (it takes the word at the caret)
+        ui.key(CTRL_SHIFT, Key::F);
+        let find = &mut ui.app().dialogs.find;
+        find.set_text("IDFINDWHAT", "apple");
+        find.set_text("IDREPLACEWITH", "pear");
+        find.set_text("IDD_FINDINFILES_DIR_COMBO", dir.display().to_string());
+        find.set_text("IDD_FINDINFILES_FILTERS_COMBO", "text.txt");
+        list_changes(&mut ui);
+        click(&mut ui, "Replace 1 match in 1 file");
+        assert!(shows(&mut ui, "Replaced 1 match in 1 file"));
+        let texts = ui.app().tabs.iter().map(|t| t.doc.text());
+        assert_eq!(texts.collect::<Vec<_>>(), ["pear one", "apple two"]);
+    });
+}
+
 /// A regular expression that is not valid is not "0 occurrences".
 #[test]
 fn replace_with_a_broken_expression() {

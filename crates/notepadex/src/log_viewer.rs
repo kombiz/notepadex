@@ -917,7 +917,9 @@ fn close(app: &mut App, index: usize) {
         !matches!(f.origin, Origin::Text { .. }) && f.path.is_some() && f.path == tab.doc.path
     });
     let now = tab.doc.path.as_deref().and_then(crate::app::file_stamp);
-    if is_file && !tab.view.monitoring && now.is_some() && now != view.stamp {
+    // (with changes in it, crate::file_watch asks)
+    let changed = tab.doc.is_dirty();
+    if is_file && !tab.view.monitoring && !changed && now.is_some() && now != view.stamp {
         crate::file_watch::reload(app, index, true);
     }
     // the lines of the first log are those of the document while its file

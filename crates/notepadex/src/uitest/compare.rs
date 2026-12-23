@@ -175,3 +175,35 @@ fn the_sides_scroll_together() {
         assert_eq!(changed, Some(202));
     });
 }
+
+/// Scrolling together with another view leaves the two sides together.
+#[test]
+fn a_comparison_beside_another_view() {
+    isolated("compare::a_comparison_beside_another_view", || {
+        let text = format!("{}\n", "x".repeat(400)).repeat(200);
+        let (mut ui, _) = compared(&text, &format!("{text}new\n"), true);
+        let ctx = ui.h.ctx.clone();
+        let comparison = ui.app().tab().id;
+        ui.app().run_command(&ctx, IDM_VIEW_GOTO_ANOTHER_VIEW);
+        ui.settle();
+        for id in [IDM_VIEW_SYNSCROLLV, IDM_VIEW_SYNSCROLLH] {
+            ui.app().run_command(&ctx, id);
+        }
+        let i = ui.app().tabs.iter().position(|t| t.id == comparison);
+        let i = i.unwrap();
+        ui.app().activate(1 - i);
+        ui.settle();
+        let view = &mut ui.app().tab().view;
+        view.scroll_to_left = Some(50.0);
+        view.scroll_to_line = Some(20);
+        for _ in 0..60 {
+            ui.frame();
+        }
+        assert_eq!(ui.app().tab().view.visible_lines.0, 20);
+        let place = |side| {
+            let view = side_of(ui.h.state(), i, side).unwrap().1;
+            (view.visible_lines.0, view.scroll_left.round())
+        };
+        assert_eq!(place(Side::Other), place(Side::Document));
+    });
+}
