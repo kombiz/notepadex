@@ -305,6 +305,34 @@ fn replace_lists_the_tab_it_changes() {
     });
 }
 
+/// A file open by the name of a link to it: its unsaved text counts.
+#[cfg(unix)]
+#[test]
+fn replace_in_a_file_open_by_a_link() {
+    isolated("search::replace_in_a_file_open_by_a_link", || {
+        let dir = work_dir();
+        std::fs::write(dir.join("target.txt"), "hello").unwrap();
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(dir.join("target.txt"), &link).unwrap();
+        let mut ui = Ui::sized(
+            false,
+            std::slice::from_ref(&link),
+            egui::vec2(1400.0, 900.0),
+        );
+        ui.app().doc().path = Some(link);
+        ui.app().doc().replace_range(0, 5, "apple");
+        ui.key(CTRL_SHIFT, Key::F);
+        let find = &mut ui.app().dialogs.find;
+        find.set_text("IDFINDWHAT", "apple");
+        find.set_text("IDREPLACEWITH", "pear");
+        find.set_text("IDD_FINDINFILES_DIR_COMBO", dir.display().to_string());
+        find.set_text("IDD_FINDINFILES_FILTERS_COMBO", "link.txt");
+        list_changes(&mut ui);
+        click(&mut ui, "Replace 1 match in 1 file");
+        assert_eq!(ui.text(), "pear");
+    });
+}
+
 /// A regular expression that is not valid is not "0 occurrences".
 #[test]
 fn replace_with_a_broken_expression() {

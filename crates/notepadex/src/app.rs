@@ -4740,6 +4740,7 @@ impl App {
                             // (an animation would be behind at the next line)
                             self.tabs[o].view.scroll_to_line = Some(to);
                             self.tabs[o].view.scroll_at_once = true;
+                            ctx.request_repaint();
                         }
                     }
                 }

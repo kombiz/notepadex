@@ -2551,27 +2551,25 @@ fn show_editor(
     // others changed lines above the first one shown (crate::collab): the
     // text on screen stays where it is
     let shift = std::mem::take(&mut view.shift_lines);
-    let scroll_to = if std::mem::take(&mut view.scroll_at_once) {
-        let end = (content_h - outer.height()).max(0.0);
-        if let Some(row) = scroll_to {
-            area = area.vertical_scroll_offset((above + row as f32 * row_h).min(end));
-        }
-        None
-    } else {
-        scroll_to
+    // the room the scroll bars take
+    let bar = |shown: bool| match shown {
+        true => ui.spacing().scroll.allocated_width(),
+        false => 0.0,
     };
+    let at_once = scroll_to.filter(|_| std::mem::take(&mut view.scroll_at_once));
+    let scroll_to = scroll_to.filter(|_| at_once.is_none());
     if let Some(row) = view.map.scroll_to.take() {
         area = area.vertical_scroll_offset(row * row_h);
+    } else if let Some(row) = at_once {
+        let below = bar(!lay.is_wrapped() && content_w > outer.width());
+        let end = (content_h - (outer.height() - below)).max(0.0);
+        area = area.vertical_scroll_offset((above + row as f32 * row_h).min(end));
     } else if shift != 0 && scroll_to.is_none() {
         area = area.vertical_scroll_offset((view.scroll_top + shift as f32 * row_h).max(0.0));
     }
     if let Some(left) = view.scroll_to_left.take().filter(|_| !lay.is_wrapped()) {
         // (no further than the text goes: egui would draw one frame there)
-        let bar = match content_h > outer.height() {
-            true => ui.spacing().scroll.allocated_width(),
-            false => 0.0,
-        };
-        let end = (content_w - (outer.width() - bar)).max(0.0);
+        let end = (content_w - (outer.width() - bar(content_h > outer.height()))).max(0.0);
         area = area.horizontal_scroll_offset((left * char_w).clamp(0.0, end));
     }
     // the two sides of a comparison scroll together

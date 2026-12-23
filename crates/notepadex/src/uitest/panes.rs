@@ -110,6 +110,35 @@ fn vim_scrolls_with_the_caret_in_sight() {
     });
 }
 
+/// At the end of the text the other view shows the last line whole, above
+/// its scroll bar.
+#[test]
+fn views_end_together() {
+    isolated("panes::views_end_together", || {
+        let paths = ["a.txt", "b.txt"].map(|name| {
+            let path = work_dir().join(name);
+            std::fs::write(&path, format!("{}\n", "x".repeat(400)).repeat(200)).unwrap();
+            path
+        });
+        let mut ui = Ui::sized(false, &paths, egui::vec2(1000.0, 500.0));
+        let ctx = ui.h.ctx.clone();
+        ui.app().run_command(&ctx, IDM_VIEW_GOTO_ANOTHER_VIEW);
+        ui.settle();
+        ui.app().activate(0);
+        ui.app().run_command(&ctx, IDM_VIEW_SYNSCROLLV);
+        ui.settle();
+        ui.app().tabs[0].view.scroll_to_line = Some(200);
+        for _ in 0..60 {
+            ui.frame();
+        }
+        let tops: Vec<_> = ui.app().tabs.iter().map(|t| t.view.scroll_top).collect();
+        assert!(
+            tops[0] > 1000.0 && (tops[0] - tops[1]).abs() < 1.0,
+            "{tops:?}"
+        );
+    });
+}
+
 /// Another document in one of the views is followed from where it is, and a
 /// text that fits stays.
 #[test]

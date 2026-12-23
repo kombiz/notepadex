@@ -499,7 +499,10 @@ impl Opened {
                 (real, text)
             })
             .collect();
-        let names = docs.keys().map(|p| file_name(p)).collect();
+        // by the name of a link too
+        let given = app.tabs.iter().filter_map(|t| t.doc.path.as_deref());
+        let real = docs.keys().map(PathBuf::as_path);
+        let names = real.chain(given).map(file_name).collect();
         Opened { docs, names }
     }
 }
