@@ -8,7 +8,7 @@ description: NotepadEX의 환경설정 창: Notepad++의 모든 페이지와 Tit
 
 <h2 id="find">설정 찾기</h2>
 <ul>
-<li>왼쪽 위의 <b>Search settings</b>에 입력하세요. 레이블에 입력한 텍스트가 들어 있는 설정이 있는 페이지만 목록에 남습니다.</li>
+<li>왼쪽 위의 <b>Search settings</b> (<kbd>Ctrl+F</kbd>)에 입력하세요. 레이블에 입력한 텍스트가 들어 있는 설정이 있는 페이지만 목록에 남습니다.</li>
 <li>또는 <kbd>Ctrl+Shift+P</kbd>를 누르고 <code>&gt;pref</code>와 단어를 입력하세요. 예: <code>&gt;pref blink</code>. 모든 페이지의 모든 컨트롤이 명령 팔레트에 <b>Preferences: 페이지: 설정</b> 형태로 들어 있습니다.</li>
 </ul>
 <figure><img src="/docs-img/palette-settings.webp" alt="pref blink와 일치하는 설정을 나열한 명령 팔레트. 예: Preferences: Editing 1: Caret Settings: Blink rate"><figcaption>명령 팔레트에 나온 설정.</figcaption></figure>
@@ -49,6 +49,10 @@ description: NotepadEX의 환경설정 창: Notepad++의 모든 페이지와 Tit
 </table>
 <p>대부분의 설정은 바꾸는 즉시 적용됩니다.</p>
 <figure><img src="/docs-img/prefs-editing-1.webp" alt="현재 줄 표시기, 커서 설정, 자동 줄바꿈, 편집기 옵션이 있는 환경설정의 편집 1 페이지"><figcaption>환경설정 &gt; 편집 1.</figcaption></figure>
+
+<h2 id="animations">애니메이션 끄기</h2>
+<p><b>기타</b> 페이지에서 <b>Disable all animations</b>를 선택하면 NotepadEX에서 저절로 움직이는 것이 없어집니다. 마우스 휠은 즉시 스크롤하고, 메뉴와 대화 상자는 페이드 없이 나타나고 사라지며, 캐럿은 <b>Blink rate</b> 값과 관계없이 깜박이지 않고, 기다리는 동안에는 회전하는 고리 대신 움직이지 않는 점 세 개가 표시됩니다.</p>
+<p>Windows에서는 NotepadEX 창과 파일 열기 및 저장 대화 상자를 열고, 닫고, 최소화하고, 최대화할 때의 시스템 효과도 꺼집니다. macOS와 Linux에서는 시스템 설정을 따릅니다.</p>
 
 <h2 id="settings-folder">설정이 저장되는 위치</h2>
 <p>설정은 설정 폴더 안의 Notepad++ 파일(<code>config.xml</code>, <code>shortcuts.xml</code>, <code>stylers.xml</code> 등)에 저장됩니다.</p>

@@ -8,7 +8,7 @@ description: Okno Volby v NotepadEX: všechny stránky z Notepad++ a navíc Titl
 
 <h2 id="find">Hledání nastavení</h2>
 <ul>
-<li>Pište do pole <b>Search settings</b> vlevo nahoře. V seznamu zůstanou jen stránky s nastavením, jehož popisek obsahuje váš text.</li>
+<li>Pište do pole <b>Search settings</b> (<kbd>Ctrl+F</kbd>) vlevo nahoře. V seznamu zůstanou jen stránky s nastavením, jehož popisek obsahuje váš text.</li>
 <li>Nebo stiskněte <kbd>Ctrl+Shift+P</kbd> a napište <code>&gt;pref</code> a slovo, například <code>&gt;pref blink</code>. Každý ovládací prvek každé stránky je v paletě příkazů jako <b>Preferences: Stránka: nastavení</b>.</li>
 </ul>
 <figure><img src="/docs-img/palette-settings.webp" alt="Paleta příkazů s nastaveními odpovídajícími pref blink, například Preferences: Editing 1: Caret Settings: Blink rate"><figcaption>Nastavení v paletě příkazů.</figcaption></figure>
@@ -49,6 +49,10 @@ description: Okno Volby v NotepadEX: všechny stránky z Notepad++ a navíc Titl
 </table>
 <p>Většina nastavení se projeví ihned po změně.</p>
 <figure><img src="/docs-img/prefs-editing-1.webp" alt="Stránka Editace 1 ve Volbách s indikátorem aktuálního řádku, nastavením kurzoru, zalamováním řádků a volbami editoru"><figcaption>Volby &gt; Editace 1.</figcaption></figure>
+
+<h2 id="animations">Vypnutí animací</h2>
+<p>Zaškrtněte <b>Disable all animations</b> na stránce <b>Různé</b> a v NotepadEX se už nic nehýbe samo: kolečko myši posouvá text okamžitě, nabídky a dialogy se zobrazují a mizí bez prolínání, kurzor nebliká (bez ohledu na <b>Blink rate</b>) a místo otáčejícího se kroužku se při čekání ukážou tři nehybné tečky.</p>
+<p>Ve Windows se tím vypnou i systémové efekty při otevírání, zavírání, minimalizaci a maximalizaci oken NotepadEX a dialogů pro otevření a uložení souboru. V macOS a Linuxu je řídí nastavení systému.</p>
 
 <h2 id="settings-folder">Kde se nastavení ukládá</h2>
 <p>Nastavení se ukládá do souborů Notepad++ (<code>config.xml</code>, <code>shortcuts.xml</code>, <code>stylers.xml</code> a dalších) ve složce nastavení:</p>

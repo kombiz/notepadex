@@ -23,7 +23,16 @@ fn a_second_launch_brings_its_switches() {
             let args = files.iter().map(|f| f.as_os_str().to_owned());
             let args = switches.iter().map(Into::into).chain(args);
             let launch = crate::platform::Launch::parse(args);
-            crate::cmdline::handed_over(ui.app(), &launch.files, &launch.switches());
+            let request = nex_session::instance::Request {
+                files: launch
+                    .files
+                    .iter()
+                    .map(|f| f.display().to_string())
+                    .collect(),
+                add_folders: launch.folders_as_workspace,
+                switches: launch.switches,
+            };
+            crate::cmdline::handed_over(ui.app(), request);
             ui.settle();
             let index = ui.app().active;
             let language = crate::lsp::language_of(ui.app(), index).name;

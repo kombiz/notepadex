@@ -590,6 +590,7 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
         && view.rect.is_none()
         && view.preedit.is_empty()
         && view.lsp.completion.is_none()
+        && view.popups.list.is_none()
         && view.ghost.is_none()
         && fits_at(&line_after);
     if !can || !(focused || forced) {
@@ -838,6 +839,9 @@ fn window(app: &mut App, ctx: &egui::Context) {
     );
     let t = app.theme;
     let a = &mut app.ai_complete;
+    if crate::os_window::escaped(ctx, egui::Id::unique("ai_completion_settings")) {
+        open = false;
+    }
     egui::Window::new("AI Completion")
         .id(egui::Id::unique("ai_completion_settings"))
         .open(&mut open)

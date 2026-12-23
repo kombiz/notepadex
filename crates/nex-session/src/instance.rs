@@ -29,7 +29,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 pub struct Request {
     /// Absolute paths of the files to open.
     pub files: Vec<String>,
-    /// The switches of the command line that say how (`-n50`, `-ro`).
+    /// `-openFoldersAsWorkspace`: the folders among them join the ones of
+    /// the workspace instead of taking their place.
+    pub add_folders: bool,
+    /// The switches for the files (`-n120`, `-ro`), as they were given.
     pub switches: Vec<String>,
 }
 
@@ -151,14 +154,18 @@ fn read_request(stream: TcpStream, token: &str) -> Option<(Request, TcpStream)> 
     if v["token"].as_str() != Some(token) {
         return None;
     }
-    let strings = |list: &Vec<Value>| -> Vec<String> {
-        let strings = list.iter().filter_map(|f| f.as_str());
-        strings.map(str::to_owned).collect()
+    let strings = |v: &Value| -> Option<Vec<String>> {
+        let list = v.as_array()?.iter();
+        Some(list.filter_map(|s| s.as_str().map(str::to_owned)).collect())
     };
+    let files = strings(&v["files"])?;
+    // not sent by older versions
+    let switches = strings(&v["switches"]).unwrap_or_default();
+    let add_folders = v["add_folders"].as_bool().unwrap_or(false);
     let request = Request {
-        files: strings(v["files"].as_array()?),
-        // (an older version sends none)
-        switches: v["switches"].as_array().map(strings).unwrap_or_default(),
+        files,
+        add_folders,
+        switches,
     };
     Some((request, stream))
 }
@@ -190,9 +197,11 @@ pub fn hand_over(dir: &Path, request: &Request) -> bool {
     let message = json!({
         "token": token,
         "files": request.files,
+        "add_folders": request.add_folders,
         "switches": request.switches,
-    });
-    let message = message.to_string() + "\n";
+    })
+    .to_string()
+        + "\n";
     if stream.write_all(message.as_bytes()).is_err() {
         return false;
     }
@@ -221,7 +230,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let request = Request {
             files: vec!["/a.txt".into(), "/b c.txt".into()],
-            switches: vec!["-n50".into(), "-udl=my language".into()],
+            add_folders: true,
+            switches: vec!["-n12".into(), "-udl=My UDL".into()],
         };
         assert!(!hand_over(&dir, &request), "nothing runs yet");
 

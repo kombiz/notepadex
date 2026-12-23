@@ -15,6 +15,7 @@ Pure Rust and cross-platform from the start (Windows, Linux, macOS).
 | `nex-session` | Sessions of every window, kept between runs, and the hand-over of files to the running instance | `session.xml`, `-multiInst` |
 | `nex-sync` | Dropbox sync of the open documents: OAuth, API client, reconciliation; hosts for desktop and browser | none: beyond Notepad++ |
 | `nex-collab` | Real-time collaboration: shared documents (CRDT), the hub, encrypted connections | none: beyond Notepad++ |
+| `nex-relay` | The relay for people who cannot connect directly: a small server of its own, not part of the app | none: beyond Notepad++ |
 | `nex-lsp` | Language server client: one server per language and project, on a worker thread. In the web app, JSON, CSS, HTML, TOML and YAML servers in web workers (`crates/nex-lsp/web`) | none: beyond Notepad++ |
 | `nex-db` | Databases: SQLite, PostgreSQL and MySQL connections on a worker thread, a splitter of SQL scripts, export of results | none: beyond Notepad++ |
 | `nex-ext`, `nex-ext-host` | Zed (zedex) extensions: installing them, and running their WebAssembly code in wasmtime | none: beyond Notepad++ |
@@ -71,10 +72,16 @@ Principles:
   match (every word, with a few synonyms such as "color"/"colour"), and the
   `settings.json` keys that match. Clicking a setting opens its page, scrolls to it and
   flashes it; the page shown marks every matching setting.
+- Preferences > MISC. > Disable all animations: scrolling, menus, dialogs, the caret, the
+  signs of waiting and, on Windows, the system's window effects.
+- Preferences > Highlighting > Underline incorrect syntax while typing: what the
+  tree-sitter grammar cannot make sense of, in most highlighted languages and those of
+  extensions, with the reason as a tooltip and a mark on the scroll bar. Typing never
+  waits for it, and a language server's own error on the same line is shown instead.
 - `settings.json` with per-language overrides, as in Zed: `tab_size`, `hard_tabs`,
   `auto_indent`, `soft_wrap`, `preferred_line_length`, `show_whitespaces`,
-  `remove_trailing_whitespace_on_save`, `ensure_final_newline_on_save`, `use_autoclose`
-  and `gutter.line_numbers`, at the top level and in `"languages": { "Python": {...} }`,
+  `remove_trailing_whitespace_on_save`, `ensure_final_newline_on_save`, `use_autoclose`,
+  `syntax_errors` and `gutter.line_numbers`, at the top level and in `"languages": { "Python": {...} }`,
   on top of Preferences, in NotepadEX's settings folder and in a project's
   `.zed/settings.json`. See [SETTINGS.md](SETTINGS.md).
 - Search by Meaning (Search > Search by Meaning): questions in plain language over the
@@ -87,8 +94,18 @@ Principles:
 - Database panel (View > Database): SQLite files, PostgreSQL and MySQL or MariaDB servers.
   Browse tables, page through their rows, run the SQL of a document (`Ctrl+Shift+Enter` in a
   SQL document) and export results as CSV, TSV, JSON, Markdown or INSERT statements.
+  Rows are changed, added and deleted in the grid; the SQL is shown before it runs, in one
+  transaction in which each statement must be about exactly one row (`nex-db`'s `edit` and
+  `Connection::apply`). Changing and deleting need a primary key.
   Connections are in `databases.json` without passwords; a password is saved only in the
   system's credential store. Desktop only.
+- Help Book (`Shift+F1`, ? > Help Book): the documentation of notepadex.com/docs inside the
+  program, in English and offline, laid out like Preferences: chapters and a search over
+  all pages on the left, the page on the right. It opens in a window, docks and floats as a
+  panel (View > Help Book) or stays in a tab, and moves between them at the page being read.
+  Its Reference chapter is made from the running program: every shortcut as it is set now,
+  every command, and every setting as a link that opens Preferences there. The pages are
+  `website/content/docs/en`, embedded by `build.rs` (`crates/notepadex/src/help`).
 - Go to File, as in VS Code and Zed: `Ctrl+P` (or File > Go to File...) opens the palette
   on documents and the files of the Folder as Workspace folders, matched by name or path
   (`.git`, `node_modules`, `target` and hidden folders are left out). `Ctrl+P` therefore
@@ -113,7 +130,8 @@ Principles:
   with the black tone. The title bar's logo is yellow on the black tone, white on the
   other dark tones and black in light mode. The "Customized" tone has its colour pickers.
 - File > Collaborate: several people edit the same documents at once, with everybody's
-  carets and selections, connected directly with an invitation. See
+  carets and selections, connected directly with an invitation, or through a relay
+  (`nex-relay`), which the web app joins with, too. See
   [COLLABORATION.md](COLLABORATION.md).
 - Dropbox sync of the open documents (`Settings > Dropbox Sync...`): what is open is in
   the user's Dropbox app folder and open on all their devices, desktop and web; closing a
@@ -180,7 +198,8 @@ quit come back as windows of their own. Command line: the Notepad++ switches plu
 
 Docking manager (dock on any side, float, drag by the caption), split views (move/clone to
 the other view, or drag a tab to an edge of any view to split it there, side by side or
-stacked, as many times as wanted), Document Map, Document List, Function List, Folder as
+stacked, as many times as wanted; in the middle of the view or out of the window it opens in
+a new window, and over another NotepadEX window it moves there), Document Map, Document List, Function List, Folder as
 Workspace (a live tree that follows changes made by other programs, with drag and drop to
 move or copy files), Project Panels, Clipboard History, Character Panel. Every dialog opens
 in a window of its own, modal or modeless as in Notepad++.
@@ -206,7 +225,9 @@ interactive rebase, reset, tags, worktrees, undo of the last git action and a
 merge-conflict resolver, a terminal, Markdown preview, compare view, image and PDF
 viewers, breadcrumbs and outline, sticky scroll, a minimap with search, git and diagnostic marks, tasks and runnables, formatters and format on save, local
 history, WSL support, settings profiles, an MCP server (Preferences > MCP Server), the Integrations page, the
-Agent Panel and Inline Assist on Ollama (with external ACP agents like Claude Code, MCP server tools, rules files and checkpoints), Dropbox sync with synced sessions.
+Agent Panel and Inline Assist on Ollama (with external ACP agents like Claude Code, MCP server tools, rules files and checkpoints), Dropbox sync with synced sessions, UMLet diagrams
+(crate `nex-umlet`: `.uxf` files read, drawn, edited and exported by our own code), and
+Excalidraw and draw.io editors (crate `nex-diagram` for both formats, `crates/notepadex/src/diagram` for the canvas).
 
 ## Next
 

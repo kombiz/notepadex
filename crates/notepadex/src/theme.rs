@@ -328,7 +328,11 @@ impl Theme {
             text,
             dim_text: pick(&["text.muted"], base.dim_text),
             disabled_text: pick(&["text.disabled", "text.placeholder"], base.disabled_text),
-            link: pick(&["link_text.hover", "text.accent"], base.link),
+            link: legible(
+                pick(&["link_text.hover", "text.accent"], base.link),
+                bg,
+                text,
+            ),
             edge: over_bg(&["border"], base.edge),
             hot_edge: over_bg(&["border.focused", "border.selected"], base.hot_edge),
             line: over_bg(&["border.variant", "border"], base.line),
@@ -365,6 +369,24 @@ impl Theme {
                 npc_custom: pick(&["editor.invisible"], base.editor.npc_custom),
             },
         }
+    }
+
+    /// Behind the selected text of input fields (and the chosen row of
+    /// lists): the accent over the field, as strong as the text on it stays
+    /// easy to read. [`Theme::selection`] is close to the fields' own colour
+    /// in many dark themes.
+    pub fn text_selection(&self) -> Color32 {
+        let accent = match self.mode {
+            // black's accent is the brand's yellow: Windows' blue instead
+            Mode::Dark(_) if !self.extension => rgb(0x0078D7),
+            Mode::Light if !self.extension => return self.selection,
+            _ => self.accent,
+        };
+        (5..=12)
+            .rev()
+            .map(|step| self.ctrl_bg.lerp_to_gamma(accent, step as f32 / 20.0))
+            .find(|c| contrast(self.text, *c) >= 4.0)
+            .unwrap_or_else(|| self.ctrl_bg.lerp_to_gamma(accent, 0.25))
     }
 
     pub fn is_dark(&self) -> bool {
@@ -410,7 +432,7 @@ impl Theme {
             v.window_corner_radius = 4.into();
             v.menu_corner_radius = 2.into();
             v.override_text_color = Some(t.text);
-            v.selection.bg_fill = t.selection;
+            v.selection.bg_fill = t.text_selection();
             v.selection.stroke = Stroke::new(1.0, t.text);
             v.text_cursor.stroke.color = t.text;
             v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, t.line);
@@ -439,6 +461,25 @@ impl Theme {
     }
 }
 
+/// WCAG's contrast ratio of two colours, 1 to 21.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let luminance = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    a.max(b) / a.min(b)
+}
+
+/// `color`, moved towards `text` as far as it takes to read it on `bg`:
+/// the links of some light themes are sky blue, for their editor only.
+fn legible(color: Color32, bg: Color32, text: Color32) -> Color32 {
+    (0..=10)
+        .map(|step| color.lerp_to_gamma(text, step as f32 / 10.0))
+        .find(|c| contrast(*c, bg) >= 3.0)
+        .unwrap_or(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,6 +500,36 @@ mod tests {
         // a translucent hover is painted over the window
         assert!(t.hot_bg.r() < t.bg.r());
         assert_eq!(t.logo(), t.text);
+    }
+
+    #[test]
+    fn selected_text_of_fields_stands_out() {
+        let tones = [
+            Tone::Black,
+            Tone::Red,
+            Tone::Green,
+            Tone::Blue,
+            Tone::Purple,
+            Tone::Cyan,
+            Tone::Olive,
+        ];
+        let mut themes: Vec<Theme> = tones.map(|t| Theme::new(Mode::Dark(t))).into();
+        themes.push(Theme::new(Mode::Light));
+        // Catppuccin's Frappé and Latte, the default themes
+        let family = nex_ext::ThemeFamily::parse(include_str!(
+            "../../nex-ext/assets/catppuccin/themes/catppuccin-mauve.json"
+        ))
+        .unwrap();
+        themes.extend(family.themes.iter().map(Theme::from_extension));
+        assert!(themes.len() > 9);
+        for t in themes {
+            let (c, f) = (t.text_selection(), t.ctrl_bg);
+            let far = c.r().abs_diff(f.r()) as u32
+                + c.g().abs_diff(f.g()) as u32
+                + c.b().abs_diff(f.b()) as u32;
+            assert!(far >= 70, "{:?}: {c:?} on {f:?}", t.mode);
+            assert!(contrast(t.text, c) >= 4.0, "{:?}: text on {c:?}", t.mode);
+        }
     }
 
     #[test]

@@ -22,10 +22,28 @@ fn click(ui: &mut Ui, label: &str) {
     let at = ui
         .seen()
         .into_iter()
-        .find(|s| s.role == Role::Button && s.label == label)
+        // (the last one: the toolbar has a Replace too)
+        .rfind(|s| s.role == Role::Button && s.label == label)
         .unwrap_or_else(|| panic!("no button {label}"))
         .rect;
     ui.click_at(at.center());
+}
+
+/// Presses Replace in Files and waits for its window to list the changes.
+fn list_changes(ui: &mut Ui) {
+    click(ui, "Replace in Files");
+    let started = std::time::Instant::now();
+    while !shows(ui, "searched)") {
+        assert!(started.elapsed().as_secs() < 30, "the search did not end");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn shows(ui: &mut Ui, text: &str) -> bool {
+    ui.settle();
+    let seen = ui.seen();
+    seen.iter()
+        .any(|s| s.label.contains(text) || s.value.contains(text))
 }
 
 /// UTF-16 files are found and changed, and keep their encoding. Binary
@@ -72,14 +90,14 @@ fn utf16_files() {
         assert!(found.contains("4 hits in 4 files of 5 searched"), "{found}");
 
         ui.key(CTRL_SHIFT, Key::F);
-        click(&mut ui, "Replace in Files");
-        click(&mut ui, "Yes");
-        let done = ui.message().unwrap_or_default();
-        assert!(
-            done.contains("3 occurrences were replaced in 3 files; not saved: "),
-            "{done}"
-        );
-        assert!(done.ends_with("broken.txt"), "{done}");
+        list_changes(&mut ui);
+        assert!(shows(&mut ui, "Left out (1)"), "broken.txt");
+        click(&mut ui, "Replace 3 matches in 3 files");
+        let started = std::time::Instant::now();
+        while !shows(&mut ui, "Replaced 3 matches in 3 files") {
+            assert!(started.elapsed().as_secs() < 30, "it did not end");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         for (name, encoding) in encodings {
             assert_eq!(
                 std::fs::read(dir.join(name)).unwrap(),
@@ -176,10 +194,10 @@ fn replace_and_read_only() {
             let find = &mut ui.app().dialogs.find;
             find.set_text("IDD_FINDINFILES_DIR_COMBO", folder.display().to_string());
             ui.key(CTRL_SHIFT, Key::F);
-            click(&mut ui, "Replace in Files");
-            click(&mut ui, "Yes");
-            let done = ui.message().unwrap_or_default();
-            assert!(done.contains("in 0 files; read only: "), "{done}");
+            list_changes(&mut ui);
+            assert!(shows(&mut ui, "Left out (1)"), "{open:?} {folder:?}");
+            assert!(shows(&mut ui, "0 matches in 0 files"));
+            click(&mut ui, "Close");
             assert_eq!(ui.text(), "apple apple");
             assert_eq!(std::fs::read(&path).unwrap(), b"apple apple");
         }
@@ -248,11 +266,70 @@ fn replace_takes_the_tab_named_so() {
         find.set_text("IDD_FINDINFILES_DIR_COMBO", dir.display().to_string());
         find.set_text("IDD_FINDINFILES_FILTERS_COMBO", "text.txt");
         ui.key(CTRL_SHIFT, Key::F);
-        click(&mut ui, "Replace in Files");
-        click(&mut ui, "Yes");
-        let done = ui.message().unwrap_or_default();
-        assert!(done.contains("in 0 files; read only: "), "{done}");
+        list_changes(&mut ui);
+        assert!(shows(&mut ui, "Left out (1)"));
         assert_eq!(ui.app().tabs[0].doc.text(), "apple");
+    });
+}
+
+/// A file open in two tabs, neither by its own name: what the window lists
+/// is of the tab that is changed.
+#[test]
+fn replace_lists_the_tab_it_changes() {
+    isolated("search::replace_lists_the_tab_it_changes", || {
+        let dir = work_dir();
+        let files = ["text.txt", "other.txt"].map(|name| dir.join(name));
+        for file in &files {
+            std::fs::write(file, "apple").unwrap();
+        }
+        let mut ui = Ui::sized(false, &files, egui::vec2(1400.0, 900.0));
+        let detour = dir.join("..").join("work");
+        let longer = detour.join("..").join("work");
+        for (i, (folder, text)) in [(&detour, " one"), (&longer, " two")].iter().enumerate() {
+            let doc = &mut ui.app().tabs[i].doc;
+            doc.path = Some(folder.join("text.txt"));
+            doc.replace_range(5, 5, text);
+        }
+        // (it takes the word at the caret)
+        ui.key(CTRL_SHIFT, Key::F);
+        let find = &mut ui.app().dialogs.find;
+        find.set_text("IDFINDWHAT", "apple");
+        find.set_text("IDREPLACEWITH", "pear");
+        find.set_text("IDD_FINDINFILES_DIR_COMBO", dir.display().to_string());
+        find.set_text("IDD_FINDINFILES_FILTERS_COMBO", "text.txt");
+        list_changes(&mut ui);
+        click(&mut ui, "Replace 1 match in 1 file");
+        assert!(shows(&mut ui, "Replaced 1 match in 1 file"));
+        let texts = ui.app().tabs.iter().map(|t| t.doc.text());
+        assert_eq!(texts.collect::<Vec<_>>(), ["pear one", "apple two"]);
+    });
+}
+
+/// A file open by the name of a link to it: its unsaved text counts.
+#[cfg(unix)]
+#[test]
+fn replace_in_a_file_open_by_a_link() {
+    isolated("search::replace_in_a_file_open_by_a_link", || {
+        let dir = work_dir();
+        std::fs::write(dir.join("target.txt"), "hello").unwrap();
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(dir.join("target.txt"), &link).unwrap();
+        let mut ui = Ui::sized(
+            false,
+            std::slice::from_ref(&link),
+            egui::vec2(1400.0, 900.0),
+        );
+        ui.app().doc().path = Some(link);
+        ui.app().doc().replace_range(0, 5, "apple");
+        ui.key(CTRL_SHIFT, Key::F);
+        let find = &mut ui.app().dialogs.find;
+        find.set_text("IDFINDWHAT", "apple");
+        find.set_text("IDREPLACEWITH", "pear");
+        find.set_text("IDD_FINDINFILES_DIR_COMBO", dir.display().to_string());
+        find.set_text("IDD_FINDINFILES_FILTERS_COMBO", "link.txt");
+        list_changes(&mut ui);
+        click(&mut ui, "Replace 1 match in 1 file");
+        assert_eq!(ui.text(), "pear");
     });
 }
 
@@ -271,7 +348,6 @@ fn replace_with_a_broken_expression() {
         find.set_text("radio:IDNORMAL", "IDREGEXP");
         ui.settle();
         click(&mut ui, "Replace in Files");
-        click(&mut ui, "Yes");
         let done = ui.message().unwrap_or_default();
         assert!(done.contains("Invalid Regular Expression"), "{done}");
         ui.key(CTRL, Key::H);

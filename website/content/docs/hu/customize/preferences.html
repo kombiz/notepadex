@@ -8,7 +8,7 @@ description: A NotepadEX Gépház ablaka: a Notepad++ minden oldala, valamint a 
 
 <h2 id="find">Beállítás megkeresése</h2>
 <ul>
-<li>Gépeljen a bal felső <b>Search settings</b> mezőbe. A lista csak azokat az oldalakat tartja meg, amelyeken van olyan beállítás, amelynek a felirata tartalmazza a szöveget.</li>
+<li>Gépeljen a bal felső <b>Search settings</b> (<kbd>Ctrl+F</kbd>) mezőbe. A lista csak azokat az oldalakat tartja meg, amelyeken van olyan beállítás, amelynek a felirata tartalmazza a szöveget.</li>
 <li>Vagy nyomja meg a <kbd>Ctrl+Shift+P</kbd> billentyűket, és írja be: <code>&gt;pref</code> és egy szó, például <code>&gt;pref blink</code>. Minden oldal minden vezérlője megtalálható a parancspalettán <b>Preferences: Page: setting</b> formában.</li>
 </ul>
 <figure><img src="/docs-img/palette-settings.webp" alt="A parancspaletta a pref blink kifejezésnek megfelelő beállításokkal, például Preferences: Editing 1: Caret Settings: Blink rate"><figcaption>Beállítások a parancspalettán.</figcaption></figure>
@@ -49,6 +49,10 @@ description: A NotepadEX Gépház ablaka: a Notepad++ minden oldala, valamint a 
 </table>
 <p>A legtöbb beállítás azonnal életbe lép, amint módosítja.</p>
 <figure><img src="/docs-img/prefs-editing-1.webp" alt="A Gépház Szerkesztés oldala az aktuális sor jelzőjével, a kurzorbeállításokkal, a sortördeléssel és a szerkesztő beállításaival"><figcaption>Gépház &gt; Szerkesztés.</figcaption></figure>
+
+<h2 id="animations">Animációk kikapcsolása</h2>
+<p>Jelölje be a <b>Disable all animations</b> beállítást az <b>Egyéb</b> oldalon, és a NotepadEX-ben többé semmi sem mozog magától: az egérgörgő azonnal görget, a menük és párbeszédablakok áttűnés nélkül jelennek meg és tűnnek el, a kurzor nem villog (a <b>Blink rate</b> értékétől függetlenül), várakozáskor pedig forgó gyűrű helyett három mozdulatlan pont látszik.</p>
+<p>Windowson a rendszer effektusait is kikapcsolja a NotepadEX ablakainak, valamint a megnyitás és mentés párbeszédablakainak megnyitásakor, bezárásakor, kis és teljes méretre váltásakor. macOS-en és Linuxon ezek a rendszer beállításaihoz tartoznak.</p>
 
 <h2 id="settings-folder">Hol tárolódnak a beállítások</h2>
 <p>A beállítások a Notepad++ fájljaiban (<code>config.xml</code>, <code>shortcuts.xml</code>, <code>stylers.xml</code> és a többi) tárolódnak a beállításmappában:</p>

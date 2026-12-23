@@ -15,6 +15,9 @@ nex-convert = { path = "../nex-convert" }
 # Language servers: programs on the desktop, web workers in the web app.
 nex-lsp = { path = "../nex-lsp" }
 nex-sync = { path = "../nex-sync", features = ["host"] }
+# File > Collaborate: several people edit a document at once (the web app
+# joins sessions, through a relay).
+nex-collab = { path = "../nex-collab" }
 nex-session = { path = "../nex-session" }
 nex-ext = { path = "../nex-ext" }
 # Plugins > NotepadEX Plugins: what plugins and NotepadEX say to each other.
@@ -32,6 +35,14 @@ nex-http = { path = "../nex-http" }
 nex-spell = { path = "../nex-spell" }
 # Syntax highlighting. The web app has the smaller set of grammars.
 nex-syntax = { path = "../nex-syntax", default-features = false }
+# UMLet diagrams
+nex-umlet = { path = "../nex-umlet" }
+# Excalidraw drawings and draw.io diagrams
+nex-diagram = { path = "../nex-diagram" }
+# Fills shapes that are not convex (diagrams).
+lyon_tessellation = "1"
+# Clocks that work in the web app too.
+web-time = "1"
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "glow", "x11", "wayland", "clipboard", "links", "accesskit"] }
 egui = "0.38"
 serde_json = "1"
@@ -70,12 +81,12 @@ egui_extras = { version = "0.38", default-features = false }
 hayro = "0.10"
 # File > Print and Export to PDF: the PDF that is printed or saved, with
 # the fonts it uses embedded (subset) and text shaped (desktop and web).
-krilla = { version = "0.8", default-features = false, features = ["simple-text"] }
+krilla = { version = "0.8", default-features = false, features = ["simple-text", "raster-images"] }
 # The script of a character (the system font that prints it) and font
 # metrics; the same version krilla shapes text with.
 rustybuzz = "0.20"
 # Git gutter: the lines changed since the last commit.
-similar = { version = "2", default-features = false, features = ["text"] }
+similar = { version = "3", default-features = false, features = ["std", "text", "wasm32_web_time"] }
 # Display width of characters: East Asian wide text takes two columns.
 unicode-width = "0.2"
 # Edit > Text Direction and mixed Arabic, Hebrew and Latin lines: the
@@ -91,8 +102,6 @@ nex-db = { path = "../nex-db" }
 # Search > Search by Meaning: a folder's files without those that
 # .gitignore names.
 ignore = "0.4"
-# File > Collaborate: several people edit a document at once.
-nex-collab = { path = "../nex-collab" }
 # The Wasm code of zedex extensions (language servers, slash commands,
 # context servers, debug adapters).
 nex-ext-host = { path = "../nex-ext-host" }
@@ -153,6 +162,7 @@ image = { version = "0.25", default-features = false, features = ["bmp", "ico", 
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security_Credentials",
     "Win32_Storage_Xps",
@@ -177,7 +187,7 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "Document", "Element", "Event", "EventTarget", "HtmlCanvasElement", "Navigator", "Window",
-    "Response",
+    "Response", "console",
 ] }
 
 [features]

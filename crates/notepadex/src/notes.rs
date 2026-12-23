@@ -71,7 +71,10 @@ pub fn palette_entries() -> Vec<(String, i32)> {
         ("File: Tomorrow's Daily Note", CMD_DAILY_TOMORROW),
         ("File: Daily Notes Settings", CMD_DAILY_SETTINGS),
         ("File: Scratchpad", CMD_SCRATCHPAD),
-        ("File: New from Template", CMD_NEW_FROM_TEMPLATE),
+        (
+            "File: New from Template: Manage Templates",
+            CMD_NEW_FROM_TEMPLATE,
+        ),
         ("File: Save as Template", CMD_SAVE_AS_TEMPLATE),
     ];
     if !crate::platform::IS_WEB {
@@ -416,7 +419,7 @@ pub fn templates() -> Vec<PathBuf> {
         .collect()
 }
 
-fn template_label(path: &Path) -> String {
+pub fn template_label(path: &Path) -> String {
     path.file_stem()
         .or_else(|| path.file_name())
         .map(|n| n.to_string_lossy().into_owned())
@@ -848,6 +851,9 @@ fn settings_window(app: &mut App, ctx: &egui::Context) {
         .map(|n| n.to_string_lossy().into_owned())
         .collect();
     let secs = crate::platform::clock_secs();
+    if crate::os_window::escaped(ctx, egui::Id::unique("notes_daily_settings")) {
+        open = false;
+    }
     egui::Window::new("Daily Notes Settings")
         .id(egui::Id::unique("notes_daily_settings"))
         .open(&mut open)
@@ -953,6 +959,9 @@ fn templates_window(app: &mut App, ctx: &egui::Context) {
     let mut action: Option<(bool, PathBuf)> = None; // (edit, template)
     let mut folder = false;
     let list = templates();
+    if crate::os_window::escaped(ctx, egui::Id::unique("notes_templates")) {
+        open = false;
+    }
     egui::Window::new("New from Template")
         .id(egui::Id::unique("notes_templates"))
         .open(&mut open)
@@ -1021,6 +1030,9 @@ fn save_as_window(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     let mut done = false;
     let mut save = false;
+    if crate::os_window::escaped(ctx, egui::Id::unique("notes_save_template")) {
+        open = false;
+    }
     egui::Window::new("Save as Template")
         .id(egui::Id::unique("notes_save_template"))
         .open(&mut open)

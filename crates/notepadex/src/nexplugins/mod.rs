@@ -10,7 +10,7 @@
 //! * [`runtime`]: a running plugin;
 //! * [`host`]: what a plugin may ask for, and the permissions;
 //! * [`panel`]: draws the plugins' panels and decorations;
-//! * [`manager`]: Plugins > NotepadEX Plugins.
+//! * [`manager`]: NPP Plug-Ins > NotepadEX Plugins.
 
 mod host;
 mod manager;
@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use store::Entry;
 
-/// Plugins > NotepadEX Plugins...
+/// NPP Plug-Ins > NotepadEX Plugins...
 pub const CMD_MANAGER: i32 = 990_000;
 /// The commands of the plugins, by a hash of their names.
 const CMD_FIRST: i32 = 990_100;
@@ -547,6 +547,31 @@ pub fn mapper_commands(app: &App) -> Vec<(i32, String, String)> {
         }
     }
     out
+}
+
+/// The entries of the plugins' menus, for the command palette.
+pub fn palette_entries(app: &App) -> Vec<(String, i32)> {
+    let mut out = Vec::new();
+    for p in app.nexplugins.list.iter().filter(|p| p.active()) {
+        let path = format!("NPP Plug-Ins: {}", p.manifest.name);
+        for (def, c) in p.manifest.commands.iter().zip(&p.commands) {
+            out.push((format!("{path}: {}", def.title), c.cmd));
+        }
+        for (def, s) in p.manifest.panels.iter().zip(&p.panels) {
+            out.push((format!("{path}: {} Panel", def.title), s.panel.command()));
+        }
+    }
+    out
+}
+
+/// Whether a plugin's command can be used now, and is checked.
+pub fn command_state(app: &App, id: i32) -> Option<(bool, bool)> {
+    if let Some(p) = panel_of_command(id) {
+        return Some((true, app.panels.is_open(p)));
+    }
+    let (i, c) = app.nexplugins.command_of(id)?;
+    let c = &app.nexplugins.list[i].commands[c];
+    Some((c.enabled, c.checked))
 }
 
 /// The user gave command `cmd` a key, or none.

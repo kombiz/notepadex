@@ -15,6 +15,10 @@ const LIST: &str = "IDC_LIST_DLGTITLE";
 const FILTER: &str = "#filter";
 /// The setting to scroll to and flash once its page shows.
 const REVEAL: &str = "#reveal";
+/// The window's key, its Notepad++ template.
+const WINDOW: &str = "IDD_PREFERENCE_BOX";
+/// Set when [`take_keys`] took Ctrl+F in this frame.
+const FIND_KEY: &str = "preferences-find-key";
 /// How long a revealed setting flashes, in seconds.
 pub const FLASH_SECS: f64 = 1.6;
 
@@ -53,6 +57,29 @@ pub struct Reveal {
 /// What the search text is, in lower case and trimmed.
 pub fn query(state: &DialogState) -> String {
     state.text(FILTER).trim().to_lowercase()
+}
+
+/// Takes Ctrl+F (Cmd+F on macOS) for the search field.
+pub fn take_find_key(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| {
+        !i.modifiers.shift
+            && !i.modifiers.alt
+            && i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+    })
+}
+
+/// Ctrl+F goes to the search field while Preferences is drawn inside the
+/// main window (the web app, a screen reader) and in front there: call
+/// before the main window's shortcuts, one of which is Find. In a window
+/// of its own, Preferences gets the key itself.
+pub fn take_keys(app: &crate::app::App, ctx: &egui::Context) {
+    if app.dialogs.preferences_open
+        && !crate::os_window::native(ctx)
+        && crate::os_window::in_front(ctx, crate::os_window::embedded_id(WINDOW))
+        && take_find_key(ctx)
+    {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FIND_KEY), true));
+    }
 }
 
 /// Draws the window. `titles` are the pages' names as shown; `hits` the
@@ -95,7 +122,13 @@ pub fn show(
     match &reveal {
         Some(r) => {
             ctx.data_mut(|d| d.insert_temp(reveal_id, r.clone()));
-            ctx.request_repaint();
+            if crate::motion::off() && !r.scroll {
+                // only to take the mark away again
+                let left = (r.since + FLASH_SECS - now).max(0.0) + 0.01;
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            } else {
+                ctx.request_repaint();
+            }
         }
         None => ctx.data_mut(|d| d.remove::<Reveal>(reveal_id)),
     }
@@ -111,7 +144,7 @@ pub fn show(
     } else {
         egui::Frame::window(&ctx.global_style()).inner_margin(0.0)
     };
-    let spec = crate::os_window::Spec::new("IDD_PREFERENCE_BOX", title, vec2(width, height));
+    let spec = crate::os_window::Spec::new(WINDOW, title, vec2(width, height));
     let (_, shown) = crate::os_window::show(ctx, spec, open, frame, |ui| {
         dialog::apply_dialog_style(ui);
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -155,6 +188,24 @@ pub fn show(
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Search settings")
         });
+        let find = if native {
+            take_find_key(ui.ctx())
+        } else {
+            ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(FIND_KEY)))
+                .is_some()
+        };
+        if find {
+            // with its text selected: typing starts a new search
+            resp.request_focus();
+            let mut edit = egui::TextEdit::load_state(ui.ctx(), resp.id).unwrap_or_default();
+            edit.cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(filter.chars().count()),
+                )));
+            edit.store(ui.ctx(), resp.id);
+            ui.ctx().request_repaint();
+        }
         let query = filter.trim().to_lowercase();
         let list = Rect::from_min_max(
             pos2(side.left() + 8.0, search.bottom() + 10.0),
@@ -178,44 +229,7 @@ pub fn show(
                             continue;
                         }
                         shown += 1;
-                        let (row, resp) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-                        let on = i == page;
-                        crate::a11y::item(&resp, name, on);
-                        let accent = dialog::accent(&visuals);
-                        if on {
-                            ui.painter().rect_filled(
-                                row,
-                                dialog::RADIUS,
-                                accent.gamma_multiply(if visuals.dark_mode { 0.28 } else { 0.14 }),
-                            );
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(
-                                    pos2(row.left(), row.center().y - 7.0),
-                                    vec2(3.0, 14.0),
-                                ),
-                                1.5,
-                                accent,
-                            );
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(
-                                row,
-                                dialog::RADIUS,
-                                visuals.widgets.hovered.weak_bg_fill,
-                            );
-                        }
-                        let colour = if on {
-                            visuals.strong_text_color()
-                        } else {
-                            visuals.text_color()
-                        };
-                        ui.painter().with_clip_rect(row).text(
-                            row.left_center() + vec2(12.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            name,
-                            font.clone(),
-                            colour,
-                        );
+                        let resp = page_row(ui, &visuals, &font, name, i == page, 0.0);
                         if resp.clicked() {
                             chosen = i;
                         }
@@ -349,7 +363,7 @@ pub fn show(
         }
     });
     // Escape closes it, as Cancel does in Notepad++
-    if shown.escape && shown.native {
+    if shown.escape {
         out.close = true;
     }
     out
@@ -395,10 +409,56 @@ const SYNONYMS: &[(&str, &str)] = &[
     ("restore", "session"),
     ("lsp", "language server"),
     ("ai", "agent"),
+    ("motion", "animation"),
+    ("fade", "animation"),
+    ("transitions", "animation"),
 ];
 
+/// One row of the list of pages, `on` for the page shown, its name
+/// `indent` further to the right (the Help Book's list has sections).
+pub fn page_row(
+    ui: &mut Ui,
+    visuals: &egui::Visuals,
+    font: &egui::FontId,
+    name: &str,
+    on: bool,
+    indent: f32,
+) -> egui::Response {
+    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+    crate::a11y::item(&resp, name, on);
+    let accent = dialog::accent(visuals);
+    if on {
+        ui.painter().rect_filled(
+            row,
+            dialog::RADIUS,
+            accent.gamma_multiply(if visuals.dark_mode { 0.28 } else { 0.14 }),
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(pos2(row.left(), row.center().y - 7.0), vec2(3.0, 14.0)),
+            1.5,
+            accent,
+        );
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(row, dialog::RADIUS, visuals.widgets.hovered.weak_bg_fill);
+    }
+    let colour = if on {
+        visuals.strong_text_color()
+    } else {
+        visuals.text_color()
+    };
+    ui.painter().with_clip_rect(row).text(
+        row.left_center() + vec2(12.0 + indent, 0.0),
+        Align2::LEFT_CENTER,
+        name,
+        font.clone(),
+        colour,
+    );
+    resp
+}
+
 /// One indented row of the search results; true when clicked.
-fn hit_row(
+pub fn hit_row(
     ui: &mut Ui,
     visuals: &egui::Visuals,
     font: &egui::FontId,

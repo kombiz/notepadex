@@ -28,6 +28,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod list;
 pub mod msgs;
+pub mod popup;
 pub mod sci;
 
 #[cfg(windows)]
@@ -45,6 +46,17 @@ static PLUGIN_MESSAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 #[cfg(windows)]
 pub fn set_plugin_message(message: String) {
     let _ = PLUGIN_MESSAGE.set(message);
+}
+
+/// The `-pluginMessage` of a second launch: told to the plugins now, or
+/// once they are ready.
+#[cfg(windows)]
+pub fn send_plugin_message(app: &mut App, message: String) {
+    if app.npp.host.is_some() {
+        win::plugin_message(app, &message);
+    } else {
+        set_plugin_message(message);
+    }
 }
 use std::collections::HashMap;
 
@@ -95,6 +107,13 @@ pub struct NppPlugins {
     /// The sizes of the plugin panels' docks and frames, kept in
     /// config.xml.
     pub docking: PluginDocking,
+    /// What plugins were told of lists and call tips.
+    #[cfg(test)]
+    pub told: Vec<popup::Notice>,
+    /// Entries of plugin menus, for the tests: a plugin itself needs
+    /// Windows.
+    #[cfg(all(test, not(windows)))]
+    pub commands: Vec<(String, i32)>,
 }
 
 /// The sizes the user gave the docks of plugin panels, and where their
@@ -169,39 +188,6 @@ pub struct ToolbarButton {
     pub icons: [egui::TextureHandle; 2],
 }
 
-/// The plugins' buttons at the end of the toolbar, as Notepad++ adds them.
-pub fn toolbar_ui(app: &App, ui: &mut egui::Ui, icon: f32, clicked: &mut Option<i32>) {
-    if app.npp.toolbar.is_empty() {
-        return;
-    }
-    let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, icon + 6.0), egui::Sense::hover());
-    ui.painter().vline(
-        r.center().x,
-        r.y_range().shrink(2.0),
-        egui::Stroke::new(1.0, app.theme.line),
-    );
-    for b in &app.npp.toolbar {
-        let tex = &b.icons[usize::from(app.theme.is_dark())];
-        let image = egui::Image::new((tex.id(), egui::vec2(icon, icon)));
-        #[cfg(windows)]
-        let checked = win::checked(app, b.command);
-        #[cfg(not(windows))]
-        let checked = false;
-        let button = egui::Button::image(image)
-            .frame_when_inactive(checked)
-            .selected(checked);
-        let resp = ui
-            .scope(|ui| {
-                ui.spacing_mut().button_padding = egui::vec2(3.0, 3.0);
-                ui.add(button)
-            })
-            .inner;
-        if resp.on_hover_text(b.tip.as_str()).clicked() {
-            *clicked = Some(b.command);
-        }
-    }
-}
-
 /// A status bar text a plugin set, and the state it was set in.
 #[derive(Clone, Debug)]
 pub struct StatusText {
@@ -265,7 +251,10 @@ pub fn frame(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
     #[cfg(windows)]
     win::frame(app, ctx, frame);
     #[cfg(not(windows))]
-    let _ = frame;
+    {
+        let _ = frame;
+        popups_frame(app, &mut tell);
+    }
     // the debugger's breakpoints are drawn like a plugin's markers
     decorate(app);
 }
@@ -300,6 +289,43 @@ pub fn menu(app: &App, ui: &mut egui::Ui, clicked: &mut Option<i32>) {
     win::menu(app, ui, clicked);
     #[cfg(not(windows))]
     let _ = (app, ui, clicked);
+}
+
+/// The commands of the plugins' DLLs, for the command palette.
+pub fn palette_entries(app: &App) -> Vec<(String, i32)> {
+    #[cfg(windows)]
+    return win::palette_entries(app);
+    #[cfg(all(test, not(windows)))]
+    return app.npp.commands.clone();
+    #[cfg(not(any(windows, test)))]
+    {
+        let _ = app;
+        Vec::new()
+    }
+}
+
+/// The name a plugin gave command `id` when it was loaded, after the
+/// plugin's own ("NPP Plug-Ins: Compare: Set as First"): its menu entry can
+/// say something else later.
+pub fn command_name(app: &App, id: i32) -> Option<String> {
+    #[cfg(windows)]
+    return win::command_name(app, id);
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+        None
+    }
+}
+
+/// Whether the entry of a plugin's command is checked in its menu.
+pub fn command_checked(app: &App, id: i32) -> bool {
+    #[cfg(windows)]
+    return win::checked(app, id);
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+        false
+    }
 }
 
 /// Before document `index` is saved, and after (`saved`): NPPN_FILEBEFORESAVE
@@ -438,9 +464,15 @@ pub unsafe fn sci_message(app: &mut App, view: usize, msg: u32, w: usize, l: isi
             data,
         };
         let mut effects = Vec::new();
-        return sci.message(msg, w, l, &mut effects);
+        let r = sci.message(msg, w, l, &mut effects);
+        // it is not drawn, and neither would its lists be
+        tab.view.popups = Default::default();
+        return r;
     }
     let shown = crate::views::shown(app, view == 1);
+    // the lists and call tips are the view's, not the document's
+    let holder = shown.map(|i| crate::views::document_index(app, i));
+    swap_popups(app, shown, holder);
     let tab_width = crate::lang_prefs::active_tab_width(app);
     let wrap = app.settings.word_wrap;
     let (fore, back) = {
@@ -453,15 +485,9 @@ pub unsafe fn sci_message(app: &mut App, view: usize, msg: u32, w: usize, l: isi
     extra.wrap = wrap;
     extra.default_fore = fore;
     extra.default_back = back;
-    let tab: &mut crate::app::Tab = match shown {
-        Some(i) => {
-            // a clone's document is held by its twin
-            let i = match (app.tabs[i].split.shadow, app.tabs[i].split.twin) {
-                (true, Some(twin)) => app.tabs.iter().position(|t| t.id == twin).unwrap_or(i),
-                _ => i,
-            };
-            &mut app.tabs[i]
-        }
+    let tab: &mut crate::app::Tab = match holder {
+        // a clone's document is held by its twin
+        Some(i) => &mut app.tabs[i],
         None => npp.blank.get_or_insert_with(|| blank_tab(u64::MAX)),
     };
     let data = npp.docs.entry(tab.id).or_default();
@@ -473,6 +499,20 @@ pub unsafe fn sci_message(app: &mut App, view: usize, msg: u32, w: usize, l: isi
     };
     let mut effects = Vec::new();
     let result = sci.message(msg, w, l, &mut effects);
+    swap_popups(app, shown, holder);
+    if let Some(i) = shown {
+        let opened = matches!(
+            msg,
+            msgs::SCI_AUTOCSHOW | msgs::SCI_USERLISTSHOW | msgs::SCI_CALLTIPSHOW
+        );
+        // a menu command opens it: the keys go to the editor again
+        if opened && i == app.active {
+            app.tabs[i].view.focus = true;
+        }
+        if app.tabs[i].view.popups.waiting() {
+            settle(app, view, &mut tell);
+        }
+    }
     for e in effects {
         match e {
             sci::Effect::Copy(text) => {
@@ -498,6 +538,83 @@ pub unsafe fn sci_message(app: &mut App, view: usize, msg: u32, w: usize, l: isi
         ctx.request_repaint();
     }
     result
+}
+
+/// Tab `shown` lends its lists and call tips to `holder`, which has its
+/// document, or takes them back.
+fn swap_popups(app: &mut App, shown: Option<usize>, holder: Option<usize>) {
+    if let (Some(a), Some(b)) = (shown, holder) {
+        if a != b {
+            let popups = std::mem::take(&mut app.tabs[a].view.popups);
+            let other = std::mem::replace(&mut app.tabs[b].view.popups, popups);
+            app.tabs[a].view.popups = other;
+        }
+    }
+}
+
+/// Tells the plugins `n` about view `view`.
+fn tell(app: &mut App, view: usize, n: &popup::Notice) {
+    #[cfg(test)]
+    app.npp.told.push(n.clone());
+    #[cfg(windows)]
+    win::notify_popup(app, view, n);
+    #[cfg(not(windows))]
+    let _ = (app, view, n);
+}
+
+/// Tells the plugins what happened to the lists and call tips of view
+/// `view`, and writes the entry that was chosen. `tell` may send messages
+/// that change any of it.
+fn settle(app: &mut App, view: usize, tell: &mut dyn FnMut(&mut App, usize, &popup::Notice)) {
+    // (a plugin that answers every notice with a new list does not end)
+    for _ in 0..1000 {
+        let Some(i) = crate::views::shown(app, view == 1) else {
+            return;
+        };
+        let holder = crate::views::document_index(app, i);
+        let (state, doc) = crate::vim::view_and_doc(app, i, holder);
+        if let Some(n) = state.popups.notices.pop_front() {
+            tell(app, view, &n);
+            continue;
+        }
+        let Some(accept) = state.popups.accept.take() else {
+            return;
+        };
+        let Some(chosen) = popup::choose(&mut state.popups, doc, accept) else {
+            continue;
+        };
+        tell(app, view, &chosen.notice);
+        // the plugin may have closed the document
+        let still = crate::views::shown(app, view == 1) == Some(i)
+            && crate::views::document_index(app, i) == holder;
+        if still {
+            let (state, doc) = crate::vim::view_and_doc(app, i, holder);
+            popup::complete(state, doc, chosen);
+        }
+    }
+}
+
+/// Once a frame: what the keyboard and the mouse did to the lists and
+/// call tips. Those of documents no longer shown close.
+fn popups_frame(app: &mut App, tell: &mut dyn FnMut(&mut App, usize, &popup::Notice)) {
+    let shown = [false, true].map(|second| crate::views::shown(app, second));
+    for i in 0..app.tabs.len() {
+        let view = app.tabs[i].split.is_sub() as usize;
+        let popups = &mut app.tabs[i].view.popups;
+        if !shown.contains(&Some(i)) && (popups.list.is_some() || popups.tip.is_some()) {
+            popups.cancel();
+            let left = std::mem::take(popups);
+            for n in left.notices {
+                tell(app, view, &n);
+            }
+            return;
+        }
+    }
+    for (view, i) in shown.into_iter().enumerate() {
+        if i.is_some_and(|i| app.tabs[i].view.popups.waiting()) {
+            settle(app, view, tell);
+        }
+    }
 }
 
 /// A document of no tab: the hidden second view, a plugin's own Scintilla.
@@ -646,7 +763,11 @@ fn annotation_look(
             }),
         }
     }
-    crate::editor::AnnotationLook { rows, visible }
+    crate::editor::AnnotationLook {
+        rows: rows.into(),
+        visible,
+        ..Default::default()
+    }
 }
 
 /// Hands the editor what the plugins drew on the documents the two views

@@ -68,8 +68,6 @@ pub struct Shown {
     /// The dialog's window has the keyboard focus (always `true` inside
     /// the main window, where the pointer over it counts instead).
     pub focused: bool,
-    /// Drawn in a window of its own.
-    pub native: bool,
 }
 
 /// The dialogs of Notepad++ that are modal (`DialogBoxParam`, the
@@ -112,6 +110,8 @@ struct Registry {
     /// that was not open opens centred over the main window.
     shown: Vec<ViewportId>,
     shown_now: Vec<ViewportId>,
+    /// The dialogs whose window is still hidden, and for how many frames.
+    hidden: HashMap<ViewportId, u32>,
     #[cfg(windows)]
     win: win::State,
 }
@@ -122,6 +122,18 @@ thread_local! {
 
 fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
     REGISTRY.with(|r| f(&mut r.borrow_mut()))
+}
+
+/// The frames a dialog's window may stay hidden for as it opens: a window
+/// manager may never give it the size asked for.
+const MAX_HIDDEN_FRAMES: u32 = 5;
+
+/// Whether the window of a dialog that opens can be shown: it is painted at
+/// the size it keeps. `settled` is false while the height of the contents
+/// is not known yet.
+fn ready(frames: u32, settled: bool, want: Vec2, got: Vec2) -> bool {
+    let off = (want - got).abs();
+    frames >= MAX_HIDDEN_FRAMES || (settled && off.x < 1.5 && off.y < 1.5)
 }
 
 /// The id of a dialog's window.
@@ -238,11 +250,14 @@ pub fn simple<R>(
     };
     let mut spec = Spec::new(key, title, egui::vec2(width, 200.0));
     spec.auto_height = true;
-    show(ctx, spec, open, frame, |ui| {
+    let (inner, shown) = show(ctx, spec, open, frame, |ui| {
         ui.set_width(width);
         body(ui)
-    })
-    .0
+    });
+    if shown.escape {
+        *open = false;
+    }
+    inner
 }
 
 /// Shows a dialog: in a window of its own where possible, otherwise as a
@@ -275,7 +290,7 @@ pub fn show<R>(
         }
     }
     let size = (size + margin).round();
-    let (placed, pos, blocked_by) = with(|r| {
+    let (placed, pos, blocked_by, hidden) = with(|r| {
         r.shown_now.push(id);
         if spec.modal {
             r.modal_now = Some(id);
@@ -294,8 +309,13 @@ pub fn show<R>(
                 Some(pos) => r.opened_at.insert(id, pos),
                 None => r.opened_at.remove(&id),
             };
+            r.hidden.insert(id, 0);
         }
-        (placed, r.opened_at.get(&id).copied(), blocked)
+        let hidden = r.hidden.get_mut(&id).map(|frames| {
+            *frames += 1;
+            *frames
+        });
+        (placed, r.opened_at.get(&id).copied(), blocked, hidden)
     });
     let mut builder = ViewportBuilder::default()
         .with_title(spec.title.clone())
@@ -305,6 +325,10 @@ pub fn show<R>(
         .with_minimize_button(false)
         .with_maximize_button(false)
         .with_taskbar(false)
+        // Hidden until it is painted at its size: Windows makes a window
+        // with a size of its own choice, larger than most dialogs, and
+        // winit resizes it only after it is on the screen.
+        .with_visible(hidden.is_none())
         .with_window_type(egui::X11WindowType::Dialog);
     if let Some(pos) = pos {
         builder = builder.with_position(pos);
@@ -327,7 +351,6 @@ pub fn show<R>(
             let shown = Shown {
                 escape: ui.input(|i| i.key_pressed(egui::Key::Escape)),
                 focused: true,
-                native: false,
             };
             return (crate::crash::area(ui, spec.key, body), shown, false);
         }
@@ -340,7 +363,7 @@ pub fn show<R>(
                 i.viewport().outer_rect,
             )
         });
-        if let Some(outer) = outer {
+        if let Some(outer) = outer.filter(|_| hidden.is_none()) {
             with(|r| r.places.insert(id, outer.min));
         }
         #[cfg(windows)]
@@ -352,6 +375,7 @@ pub fn show<R>(
             ctx.input_mut(swallow_keys);
         }
         let auto_height = spec.auto_height;
+        let mut settled = true;
         let inner = egui::CentralPanel::default()
             .frame(frame)
             .show(ui, |ui| {
@@ -362,6 +386,7 @@ pub fn show<R>(
                     let old = with(|r| r.heights.insert(id, h));
                     if old != Some(h) {
                         // the window takes the new height next frame
+                        settled = false;
                         ui.ctx().request_repaint();
                     }
                 }
@@ -380,10 +405,17 @@ pub fn show<R>(
         if !placed && ctx.memory(|m| m.focused().is_none()) {
             ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
         }
+        if let Some(frames) = hidden {
+            if ready(frames, settled, size, ctx.content_rect().size()) {
+                with(|r| r.hidden.remove(&id));
+                // done after this frame is painted
+                ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            }
+            ctx.request_repaint();
+        }
         let shown = Shown {
             escape: escape && blocked_by.is_none(),
             focused,
-            native: true,
         };
         (inner, shown, close)
     });
@@ -391,6 +423,29 @@ pub fn show<R>(
         *open = false;
     }
     (inner, shown)
+}
+
+/// The id of a dialog drawn inside the main window.
+pub fn embedded_id(key: &str) -> Id {
+    Id::unique(("dialog", key))
+}
+
+/// Whether no message box and no other window is in front of the window
+/// `id` (an [`egui::Window`]).
+pub fn in_front(ctx: &egui::Context, id: Id) -> bool {
+    let layer = egui::LayerId::new(egui::Order::Middle, id);
+    ctx.memory(|m| {
+        m.top_modal_layer().is_none() && m.areas().top_layer_id(egui::Order::Middle) == Some(layer)
+    })
+}
+
+/// Whether Escape was pressed for the window `id` (an [`egui::Window`]):
+/// not for a list that hangs open over it, a message box or another window
+/// in front of it.
+pub fn escaped(ctx: &egui::Context, id: Id) -> bool {
+    !egui::Popup::is_any_open(ctx)
+        && in_front(ctx, id)
+        && ctx.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
 /// A dialog drawn inside the main window.
@@ -403,8 +458,9 @@ fn embedded<R>(
 ) -> (Option<R>, Shown) {
     let screen = ctx.content_rect();
     let title = spec.title.clone();
+    let id = embedded_id(spec.key);
     let mut window = egui::Window::new(spec.title)
-        .id(Id::unique(("dialog", spec.key)))
+        .id(id)
         .open(open)
         .collapsible(false)
         .resizable(spec.resizable)
@@ -430,6 +486,7 @@ fn embedded<R>(
         *n = if opened { 1 } else { n.saturating_add(1) };
         *n
     });
+    let escape = escaped(ctx, id);
     let inner = window
         .show(ctx, |ui| {
             hovered = ui.ui_contains_pointer();
@@ -445,15 +502,31 @@ fn embedded<R>(
         })
         .and_then(|r| r.inner)
         .flatten();
-    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     (
         inner,
         Shown {
             escape,
             focused: hovered,
-            native: false,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_is_shown_at_its_final_size_only() {
+        let want = egui::vec2(400.0, 200.0);
+        assert!(ready(1, true, want, want));
+        // rounded to pixels
+        assert!(ready(1, true, want, egui::vec2(400.67, 199.33)));
+        // the size Windows chose, or the contents not measured yet
+        assert!(!ready(1, true, want, egui::vec2(1440.0, 760.0)));
+        assert!(!ready(1, false, want, want));
+        // never hidden for good
+        assert!(ready(MAX_HIDDEN_FRAMES, false, want, Vec2::ZERO));
+    }
 }
 
 #[cfg(windows)]

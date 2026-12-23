@@ -4511,13 +4511,14 @@ pub fn frame(app: &mut App, ctx: &egui::Context, commands: &mut Vec<i32>) {
     }
     let index = app.active.min(app.tabs.len() - 1);
     let doc_index = crate::views::document_index(app, index);
-    if app.compares.contains_key(&app.tabs[index].id)
-        || crate::image_view::shows(app, doc_index)
+    if crate::image_view::shows(app, doc_index)
         || crate::hex_view::shows(app, doc_index)
         || crate::huge_view::shows(app, doc_index)
         || crate::log_viewer::shows(app, doc_index)
         || crate::pdf_view::shows(app, doc_index)
         || crate::canvas::shows(app, doc_index)
+        || crate::umlet::shows(app, doc_index)
+        || crate::diagram::shows(app, doc_index)
         || crate::kanban::shows(app, doc_index)
     {
         return;
@@ -4598,6 +4599,7 @@ pub fn frame(app: &mut App, ctx: &egui::Context, commands: &mut Vec<i32>) {
     if fx.dismiss {
         view.lsp.completion = None;
         view.lsp.calltip = None;
+        view.popups.cancel();
     }
     if let Some(t) = fx.copy.take() {
         ctx.copy_text(t);

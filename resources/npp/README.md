@@ -11,9 +11,8 @@ NotepadEX reads them at build time and at startup:
 - `icons/`: the toolbar icons, and the Function List's tree and toolbar icons.
 - `functionList/`: the parser rules of the Function List (`PowerEditor/installer/functionList`),
   packed into the program by `build.rs` and read by `function_list.rs`.
-- `autoCompletion/`: the functions and keywords of the languages for Edit >
-  Auto-Completion (`PowerEditor/installer/APIs`), packed into the program by
-  `build.rs` and read by `autocomplete.rs`.
+- `APIs/`: the function lists of the auto-completion (`PowerEditor/installer/APIs`), packed into
+  the program by `build.rs` and read by `api_list.rs`.
 - `nativeLang/`: the translations of the user interface (`PowerEditor/installer/nativeLang`),
   packed into the program by `build.rs` and read by `native_lang.rs`.
 

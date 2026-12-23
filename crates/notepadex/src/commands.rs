@@ -201,8 +201,17 @@ impl App {
             crate::crash::open_window(self);
             return;
         }
+        if id == crate::toolbar::CMD_CUSTOMIZE {
+            self.bar.window.open = true;
+            return;
+        }
+        // Undo, Copy, Save... on the other side of a comparison
+        if crate::compare::run_beside(self, ctx, id) {
+            return;
+        }
         // Find, Go To, Undo... in a file too large to load, and the
         // commands that need its whole text
+        let asked = id;
         let id = crate::huge_view::translate(self, id).unwrap_or(id);
         if crate::extensions::handles(id) {
             crate::extensions::run(self, ctx, id);
@@ -247,6 +256,10 @@ impl App {
         }
         if crate::local_history::handles(id) {
             crate::local_history::run(self, ctx, id);
+            return;
+        }
+        if crate::replace_files::handles(id) {
+            crate::replace_files::run(self, ctx, id);
             return;
         }
         if crate::structural::handles(id) {
@@ -325,12 +338,13 @@ impl App {
         // a file too large to load: what its view does, and what it cannot
         if crate::huge_view::handles(id) {
             crate::huge_view::run(self, ctx, id);
+            self.macros.record_huge(asked);
             return;
         }
         if crate::huge_view::encode(self, ctx, id) {
             return;
         }
-        // Plugins > HEX-Editor, and the editing commands in a hex view
+        // NPP Plug-Ins > HEX-Editor, and the editing commands in a hex view
         if crate::hex_view::handles(id) {
             crate::hex_view::run(self, ctx, id);
             return;
@@ -357,6 +371,15 @@ impl App {
             crate::pdf_view::run(self, ctx, pdf);
             return;
         }
+        if crate::help::handles(id) {
+            crate::help::run(self, ctx, id);
+            return;
+        }
+        // Find, Zoom and Save in a tab of the Help Book
+        if let Some(h) = crate::help::translate(self, id) {
+            crate::help::run(self, ctx, h);
+            return;
+        }
         if crate::todo::handles(id) {
             crate::todo::run(self, ctx, id);
             return;
@@ -377,6 +400,24 @@ impl App {
         // Copy, Cut, Delete, Select All and Zoom on a canvas board
         if let Some(c) = crate::canvas::translate(self, id) {
             crate::canvas::run(self, ctx, c);
+            return;
+        }
+        if crate::umlet::handles(id) {
+            crate::umlet::run(self, ctx, id);
+            return;
+        }
+        // Copy, Cut, Delete, Select All, Find and Zoom on a UMLet diagram
+        if let Some(c) = crate::umlet::translate(self, ctx, id) {
+            crate::umlet::run(self, ctx, c);
+            return;
+        }
+        if crate::diagram::handles(id) {
+            crate::diagram::run(self, ctx, id);
+            return;
+        }
+        // the same on an Excalidraw drawing or a draw.io diagram
+        if let Some(c) = crate::diagram::translate(self, ctx, id) {
+            crate::diagram::run(self, ctx, c);
             return;
         }
         if crate::image_view::handles(id) {
@@ -424,7 +465,7 @@ impl App {
             return;
         }
         if crate::live_markdown::handles(id) {
-            crate::live_markdown::run(self);
+            crate::live_markdown::run(self, id);
             return;
         }
         if crate::markdown::handles(id) {
@@ -439,8 +480,13 @@ impl App {
             crate::data_view::run(self, ctx, id);
             return;
         }
+        if crate::md_format::handles(id) {
+            self.macros.record_command(id, &self.dialogs.find);
+            crate::md_format::run(self, ctx, id);
+            return;
+        }
         if crate::md_table::handles(id) {
-            self.macros.record_command(id);
+            self.macros.record_command(id, &self.dialogs.find);
             crate::md_table::run(self, ctx, id);
             return;
         }
@@ -485,7 +531,7 @@ impl App {
             self.activate((id - CMD_ACTIVATE_TAB) as usize);
             return;
         }
-        self.macros.record_command(id);
+        self.macros.record_command(id, &self.dialogs.find);
         if let Some((_, command)) = crate::dialog_ops::user_command(self, id) {
             crate::dialog_ops::launch(self, ctx, &command);
             return;
@@ -1057,6 +1103,8 @@ impl App {
             IDM_ABOUT => self.dialogs.about_open[0] = true,
             crate::resources::IDM_ABOUT_NPP => self.dialogs.about_open[1] = true,
             crate::resources::IDM_ABOUT_ZED => self.dialogs.about_open[2] = true,
+            crate::resources::IDM_ABOUT_UMLET => self.dialogs.about_open[3] = true,
+            crate::resources::IDM_ABOUT_DIAGRAMS => self.dialogs.about_open[4] = true,
             crate::cloud::CMD_CLOUD_SYNC => {
                 edited = false;
                 self.cloud.window_open = true;
