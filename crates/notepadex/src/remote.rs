@@ -746,7 +746,9 @@ fn fetch_script(dir: &str, q: &crate::find::Query) -> String {
         Mode::Normal => Some(q.text.clone()),
         Mode::Extended => Some(crate::find::expand_escapes(&q.text)),
     }
-    .filter(|n| !n.is_empty() && !n.contains(['\n', '\r', '\0']) && n.is_ascii());
+    .filter(|n| !n.is_empty() && !n.contains(['\n', '\r', '\0']) && n.is_ascii())
+    // (a long one leaves `xargs` no room for the names)
+    .filter(|n| n.len() <= 1000);
     let names = match needle {
         // the names go through in portions, however many there are; `$1` is
         // the text (`^` is the start of a line too: a few files too many)
@@ -828,6 +830,7 @@ mod tests {
                 ..Default::default()
             },
             Query::plain("caf\u{e9}", true, false),
+            Query::plain(&"long".repeat(300), true, false),
             Query {
                 text: "a\\nb".into(),
                 mode: Mode::Extended,
