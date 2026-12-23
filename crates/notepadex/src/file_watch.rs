@@ -16,6 +16,9 @@ use std::time::SystemTime;
 /// Seconds between two looks at the files.
 const EVERY: f64 = 1.0;
 
+/// Names the message box of the questions.
+const KEY: &str = "file-status";
+
 type Stamp = Option<(SystemTime, u64)>;
 
 #[derive(Default)]
@@ -75,8 +78,12 @@ impl Watch {
         if !self.answered {
             return false;
         }
-        ctx.request_repaint();
-        self.answered = ctx.memory(|m| m.top_modal_layer().is_some());
+        // (another modal may have opened: then once that is gone)
+        let modal = ctx.memory(|m| m.top_modal_layer());
+        if modal.is_none_or(|layer| layer.id == egui::Id::unique(KEY)) {
+            ctx.request_repaint();
+        }
+        self.answered = modal.is_some();
         !self.answered
     }
 
@@ -196,7 +203,8 @@ fn read_again(app: &mut App, index: usize, go_to_end: bool, question: Ask) -> st
             let Some(i) = app.tabs.iter().position(|t| t.id == id) else {
                 return;
             };
-            if !app.tabs[i].doc.is_state(&text) {
+            let doc = &app.tabs[i].doc;
+            if doc.is_dirty() && !doc.is_state(&text) {
                 app.watch.asking.get_or_insert(question);
             } else if matches!(question, Ask::Discard(_)) {
                 reload_from_disk(app, id);
@@ -296,9 +304,10 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
 }
 
 /// The window's close button waits for the answer to an open question.
-pub fn holds_window(app: &App, ctx: &egui::Context) -> bool {
+pub fn holds_window(app: &mut App, ctx: &egui::Context) -> bool {
     let holds = app.watch.is_asking() && !app.is_exiting();
     if holds {
+        app.tray.quitting = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     }
     holds
@@ -352,7 +361,7 @@ fn ask(app: &mut App, ctx: &egui::Context) {
     let safe = matches!(asking, Ask::Keep(_));
     let mut answer = None;
     let focused = &mut app.watch.focused;
-    let dismissed = crate::dialogs::message_box(ctx, "file-status", title, &text, |ui| {
+    let dismissed = crate::dialogs::message_box(ctx, KEY, title, &text, |ui| {
         for yes in [false, true] {
             let button = egui::Button::new(if yes { "Yes" } else { "No" });
             let button = ui.add_sized([75.0, 22.0], button);
@@ -361,8 +370,11 @@ fn ask(app: &mut App, ctx: &egui::Context) {
             }
             // once: Tab goes on from there
             if yes == safe && !*focused {
-                *focused = button.has_focus();
-                button.request_focus();
+                *focused = ui.memory(|m| m.had_focus_last_frame(button.id));
+                if !*focused {
+                    button.request_focus();
+                    ui.ctx().request_repaint();
+                }
             }
         }
     });

@@ -3973,14 +3973,14 @@ impl App {
         crate::a11y::window(&ctx, &self.title, false, false);
         crate::a11y::live_region(&ctx);
         // dialogs in windows of their own: a modal one keeps the keys
-        crate::os_window::begin_frame(&ctx, frame);
+        crate::os_window::begin_frame(&ctx, frame, self.watch.is_asking());
         // Notepad++ plugins: loaded on the first frame, told what changed
         crate::npp::frame(self, &ctx, frame);
 
         // Preferences > MISC.: "Close to system tray" hides the window.
         let close_requested = ctx.input(|i| i.viewport().close_requested())
-            && !crate::tray::intercept_close(self, &ctx)
-            && !crate::file_watch::holds_window(self, &ctx);
+            && !crate::file_watch::holds_window(self, &ctx)
+            && !crate::tray::intercept_close(self, &ctx);
         // Window close button. Unsaved documents stay in the session of the
         // last window; otherwise they are asked about first.
         if close_requested && self.allow_exit {

@@ -666,6 +666,10 @@ fn reload_asks_before_changes_are_lost() {
             let button = buttons(ui).into_iter().find(|b| b.label == name);
             ui.click_at(button.unwrap_or_else(|| panic!("no {name}")).rect.center());
         };
+        // (File Status Auto-Detection would ask first)
+        let page = ui.app().dialogs.preference_page_mut("MISC.");
+        let choice = "IDC_COMBO_FILEUPDATECHOICE".to_string();
+        page.selected.insert(choice, 2);
         // not changed here: no question
         std::fs::write(&path, "pear").unwrap();
         ui.key(CTRL, Key::R);
@@ -720,12 +724,18 @@ fn nothing_goes_on_behind_a_question_about_a_file() {
             ui.type_text("y");
             ui.key(CTRL, Key::S);
             check(&mut ui, "keys", "my apple");
+            // (with Close to system tray too)
+            let page = ui.app().dialogs.preference_page_mut("MISC.");
+            let choice = "IDC_COMBO_SYSTRAY_ACTION_CHOICE".to_string();
+            page.selected.insert(choice, 2);
             let root = egui::ViewportId::ROOT;
             let window = ui.h.input_mut().viewports.get_mut(&root).unwrap();
             window.events.push(egui::ViewportEvent::Close);
             ui.settle();
             let held = ui.window.iter().any(|c| c == "CancelClose");
-            assert!(held && asks(&ui) && !says(&ui, "Save file"), "close button");
+            let hides = |c: &String| c.contains("Minimized") || c.contains("Visible");
+            assert!(held && !ui.window.iter().any(hides), "{:?}", ui.window);
+            assert!(asks(&ui) && !says(&ui, "Save file"), "close button");
             ui.key(Modifiers::NONE, Key::Escape);
             assert!(!asks(&ui), "Escape");
             ui.type_text("1");

@@ -120,6 +120,10 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
         let open: Vec<u64> = app.tabs.iter().map(|t| t.id).collect();
         mru.retain(|id| open.contains(id));
     }
+    // a question about a file is to be answered first
+    if app.watch.is_asking() {
+        app.switcher.open = None;
+    }
     let Some((list, row)) = app.switcher.open.clone() else {
         crate::a11y::forget_change(ctx, "switcher");
         return;
