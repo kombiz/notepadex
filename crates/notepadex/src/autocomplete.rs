@@ -37,6 +37,8 @@ pub struct AutoComplete {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hint {
     language: &'static str,
+    /// The document's revision and the caret when it was looked at.
+    at: (u64, usize),
     /// The calls the caret is in, the innermost first.
     calls: Vec<Call>,
     /// The one whose signatures are shown.
@@ -725,12 +727,17 @@ pub fn signatures(text: &str, name: &str) -> Vec<String> {
 }
 
 /// Whether a call starts with `typed`, or goes to its next parameter with
-/// no hint on screen and no language server that could show one.
+/// no hint on screen and no language server that could show one. A server's
+/// own hint stays.
 fn wants_hint(app: &mut App, index: usize, typed: char) -> bool {
     let functions = functions(app);
     let tab = &app.tabs[index];
-    let none = tab.view.lsp.calltip.is_none() && !crate::lsp::server_running(app, tab.id);
-    typed == functions.syntax.start || (none && typed == functions.syntax.separator)
+    let syntax = &functions.syntax;
+    match &tab.view.lsp.calltip {
+        Some(tip) => typed == syntax.start && tip.own.is_some(),
+        None if typed == syntax.start => true,
+        None => typed == syntax.separator && !crate::lsp::server_running(app, tab.id),
+    }
 }
 
 /// The hint on screen follows the caret: to the next parameter, into a call
@@ -748,9 +755,13 @@ fn follow_call(app: &mut App, index: usize) {
         }
         return;
     };
+    let at = (tab.doc.revision(), tab.doc.sel.caret);
+    let language = crate::lsp::language_of(app, index).name;
+    if at == hint.at && language == hint.language {
+        return;
+    }
     let hint = hint.clone();
     let syntax = functions(app).syntax.clone();
-    let language = crate::lsp::language_of(app, index).name;
     let tab = &mut app.tabs[index];
     let calls = calls_at(&tab.doc, tab.doc.sel.caret, &syntax);
     let place = |calls: &[Call]| -> Vec<(usize, String)> {
@@ -760,11 +771,12 @@ fn follow_call(app: &mut App, index: usize) {
     if language != hint.language || place(&calls) != place(&hint.calls) {
         return calltip(app);
     }
-    if calls != hint.calls {
-        let tip = tab.view.lsp.calltip.as_mut();
-        if let Some((tip, own)) = tip.and_then(|t| Some((t.current, t.own.as_mut()?))) {
+    let tip = tab.view.lsp.calltip.as_mut();
+    if let Some((current, own)) = tip.and_then(|t| Some((t.current, t.own.as_mut()?))) {
+        own.at = at;
+        if calls != own.calls {
             own.calls = calls;
-            let fits = own.fitting(tip);
+            let fits = own.fitting(current);
             show_signature(&mut tab.view.lsp, fits);
         }
     }
@@ -824,6 +836,7 @@ fn calltip(app: &mut App) {
     let open = calls[shown].open;
     let hint = Hint {
         language,
+        at: (tab.doc.revision(), tab.doc.sel.caret),
         calls,
         shown,
         params,

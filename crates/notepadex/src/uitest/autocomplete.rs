@@ -258,5 +258,12 @@ fn parameters_hint_follows_the_caret() {
             ui.key(Modifiers::NONE, key);
         }
         assert_eq!(type_text(&mut ui, ")"), None);
+        // a language server's hint is the server's to change
+        let of_server = crate::lsp_ui::CallTip {
+            signatures: vec!["served".into()],
+            ..Default::default()
+        };
+        ui.app().tab().view.lsp.calltip = Some(of_server);
+        assert_eq!(type_text(&mut ui, "spin("), Some("served".to_string()));
     });
 }
