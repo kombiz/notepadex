@@ -1823,6 +1823,9 @@ impl Worker {
     }
 
     fn missing_state(&self, language: &str) -> ServerState {
+        if self.config.disabled {
+            return ServerState::NoServer;
+        }
         let ids = self.config.candidates(language);
         let ids: Vec<&String> = ids.iter().filter(|id| !self.config.is_addon(id)).collect();
         let Some(first) = ids.first() else {

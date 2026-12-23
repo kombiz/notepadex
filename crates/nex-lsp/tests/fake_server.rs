@@ -852,3 +852,21 @@ fn the_next_program_is_used_when_one_does_not_start() {
     drop(m);
     remove_dir(&dir);
 }
+
+/// With `"enabled": false` no server is said to be missing.
+#[test]
+fn no_server_is_missing_when_all_are_off() {
+    let config = Config::parse(r#"{"enabled": false, "auto_install": false}"#).unwrap();
+    let m = LspManager::new(config, || {});
+    let path = std::env::temp_dir().join("off.py");
+    m.send(Command::Open {
+        doc: 1,
+        path: path.clone(),
+        language: nex_core::lang::detect(&path),
+        text: "x = 1\n".into(),
+    });
+    match next(&m, |e| matches!(e, Event::Status { .. })) {
+        Event::Status { state, .. } => assert_eq!(state, ServerState::NoServer),
+        _ => unreachable!(),
+    }
+}
