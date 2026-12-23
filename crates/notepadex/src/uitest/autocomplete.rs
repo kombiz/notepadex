@@ -35,6 +35,19 @@ fn open(files: &[(&str, &str)], api: (&str, &str)) -> Ui {
     Ui::sized(false, &paths, egui::vec2(1000.0, 700.0))
 }
 
+/// Keys that all arrive in one frame.
+fn press_at_once(ui: &mut Ui, keys: &[(Modifiers, Key)]) {
+    for &(modifiers, key) in keys {
+        ui.h.input_mut().events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    }
+}
+
 /// Edit > Auto-Completion > Function Completion lists the functions of the
 /// language, from Notepad++'s files or the user's own.
 #[test]
@@ -90,16 +103,10 @@ fn function_completion_lists_functions() {
             ui.key(CTRL, Key::Space);
             assert_eq!(labels(&mut ui), ["array_map"], "{text} {key:?}");
             // Tab in the same frame takes nothing from the old list
-            for key in [key, Key::Tab] {
-                let event = egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                };
-                ui.h.input_mut().events.push(event);
-            }
+            press_at_once(
+                &mut ui,
+                &[(Modifiers::NONE, key), (Modifiers::NONE, Key::Tab)],
+            );
             ui.settle();
             let is = labels(&mut ui);
             assert!(is.len() == shown, "{text} {key:?}: {is:?}");
@@ -107,16 +114,34 @@ fn function_completion_lists_functions() {
             assert!(!left.contains("array_map"), "{text} {key:?}: {left}");
         }
 
+        // nor from a new one, not seen yet
+        let end = ui.app().doc().len_chars();
+        let text = "array_ma + array_me";
+        ui.app().doc().replace_range(0, end, text);
+        ui.app().doc().set_caret(8, false);
+        ui.settle();
+        ui.key(CTRL, Key::Space);
+        let end = (Modifiers::NONE, Key::End);
+        press_at_once(
+            &mut ui,
+            &[end, (Modifiers::NONE, Key::Tab), (CTRL, Key::Space)],
+        );
+        ui.settle();
+        assert_eq!(ui.text(), text);
+        assert!(labels(&mut ui).iter().all(|l| l.starts_with("array_me")));
+        assert!(!labels(&mut ui).is_empty());
+
         // a point goes on with a name the language knows, only
         ui.app().activate(3);
-        for (text, more) in [("\nConsol", true), ("\nabstrac", false)] {
+        for (text, more) in [("\nConsol", true), ("\nabstra", false)] {
             let end = ui.app().doc().len_chars();
             ui.app().doc().replace_range(end, end, text);
             let end = ui.app().doc().len_chars();
             ui.app().doc().set_caret(end, false);
             ui.app().tab().view.focus = true;
             ui.settle();
-            ui.type_text(if more { "e" } else { "t" });
+            ui.type_text(if more { "e" } else { "c" });
+            assert!(!labels(&mut ui).is_empty(), "{text}");
             ui.type_text(".");
             assert_eq!(!labels(&mut ui).is_empty(), more, "{text}");
         }

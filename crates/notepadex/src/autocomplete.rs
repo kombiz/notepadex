@@ -307,6 +307,8 @@ fn entries(app: &mut App, source: Source) -> (usize, Vec<Entry>) {
 /// Shows the list of `source`. `insert_single`: one entry is inserted at
 /// once (Word Completion does so). False when there was nothing to show.
 fn show(app: &mut App, source: Source, insert_single: bool) -> bool {
+    // (an entry chosen in this frame is of the list before)
+    app.tab().view.lsp.accept = None;
     let (start, list) = entries(app, source);
     let tab = app.tab();
     if list.is_empty() {
