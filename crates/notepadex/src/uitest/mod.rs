@@ -20,6 +20,7 @@ mod autocomplete;
 mod cases;
 mod clones;
 mod driver;
+mod launch;
 mod menus;
 mod raster;
 mod search;

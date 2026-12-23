@@ -130,6 +130,40 @@ impl Options {
         true
     }
 
+    /// Only what is about the files, not a window or a run.
+    pub fn about_files(&self) -> Options {
+        Options {
+            line: self.line,
+            column: self.column,
+            position: self.position,
+            language: self.language.clone(),
+            udl: self.udl.clone(),
+            monitor: self.monitor,
+            read_only: self.read_only,
+            open_session: self.open_session,
+            ..Default::default()
+        }
+    }
+
+    /// These options as switches, for [`Options::take`]: those of
+    /// [`Options::about_files`].
+    pub fn switches(&self) -> Vec<String> {
+        let number = |name: &str, n: Option<usize>| n.map(|n| format!("{name}{n}"));
+        let text = |name: &str, t: &Option<String>| t.as_ref().map(|t| format!("{name}{t}"));
+        let flag = |name: &str, on: bool| on.then(|| name.to_string());
+        let all = [
+            number("-n", self.line),
+            number("-c", self.column),
+            number("-p", self.position),
+            text("-l", &self.language),
+            text("-udl=", &self.udl),
+            flag("-monitor", self.monitor),
+            flag("-ro", self.read_only),
+            flag("-openSession", self.open_session),
+        ];
+        all.into_iter().flatten().collect()
+    }
+
     /// The window's place from `-x` and `-y`.
     pub fn window_pos(&self) -> Option<[f32; 2]> {
         match (self.x, self.y) {
@@ -297,6 +331,74 @@ pub fn saving_forbidden(app: &App) -> bool {
     app.cmdline.full_read_only == Some(true)
 }
 
+/// `-openFoldersAsWorkspace`: folders go to the Folder as Workspace panel.
+pub const FOLDERS_AS_WORKSPACE: &str = "-openFoldersAsWorkspace";
+
+/// Opens the files another launch handed over, with those of its switches
+/// that are about the files, as Notepad++ does. The others are about a
+/// window or a run, and this one goes on as it is.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn handed_over(app: &mut App, files: &[PathBuf], switches: &[String]) {
+    let mut all = Options::default();
+    for switch in switches {
+        all.take(switch, &mut || None);
+    }
+    let folders = switches.iter().any(|s| s == FOLDERS_AS_WORKSPACE);
+    open(app, &all.about_files(), files, folders);
+}
+
+/// The path the document of `file` has: for a file on a server that of its
+/// copy.
+fn document_path(file: &Path) -> PathBuf {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((server, remote)) = crate::sftp::parse_url(&file.to_string_lossy()) {
+        return crate::sftp::local_path(&crate::sftp::cache_root(), &server, &remote);
+    }
+    let path = nex_core::fs::canonicalize(file);
+    nex_core::wsl::normalize(&path.unwrap_or_else(|_| file.to_path_buf()))
+}
+
+/// Opens `files` and applies the switches that are about files. Returns
+/// the tabs.
+fn open(app: &mut App, o: &Options, files: &[PathBuf], folders_as_workspace: bool) -> Vec<u64> {
+    let mut opened = Vec::new();
+    for f in files {
+        #[cfg(not(target_arch = "wasm32"))]
+        if folders_as_workspace && f.is_dir() {
+            crate::file_finder::add_folder(app, f.clone());
+            continue;
+        }
+        let _ = folders_as_workspace;
+        if o.open_session {
+            match std::fs::read_to_string(f) {
+                Ok(xml) => {
+                    crate::file_ops::open_session(app, &xml);
+                }
+                Err(e) => app
+                    .dialogs
+                    .message("Could not load session", format!("{}: {e}", f.display())),
+            }
+            continue;
+        }
+        app.open_path(f);
+        // a file that does not open, or only later, leaves another
+        // document in front, and a session file opens others
+        let path = document_path(f);
+        if let Some(t) = app.tabs.get(app.active) {
+            if t.doc.path.as_ref() == Some(&path) {
+                opened.push(t.id);
+            }
+        }
+    }
+    for id in &opened {
+        let Some(i) = app.tabs.iter().position(|t| t.id == *id) else {
+            continue;
+        };
+        apply_to_tab(app, o, i);
+    }
+    opened
+}
+
 /// Opens what the command line names and applies its switches: called
 /// once at startup, after the session is restored.
 pub fn startup(
@@ -322,38 +424,7 @@ pub fn startup(
         }
     }
     let files = expand(files.to_vec(), o.recursive);
-    let mut opened = Vec::new();
-    for f in &files {
-        #[cfg(not(target_arch = "wasm32"))]
-        if folders_as_workspace && f.is_dir() {
-            crate::file_finder::add_folder(app, f.clone());
-            continue;
-        }
-        let _ = folders_as_workspace;
-        if o.open_session {
-            match std::fs::read_to_string(f) {
-                Ok(xml) => {
-                    crate::file_ops::open_session(app, &xml);
-                }
-                Err(e) => app
-                    .dialogs
-                    .message("Could not load session", format!("{}: {e}", f.display())),
-            }
-            continue;
-        }
-        app.open_path(f);
-        if let Some(t) = app.tabs.get(app.active) {
-            if t.doc.path.is_some() {
-                opened.push(t.id);
-            }
-        }
-    }
-    for id in &opened {
-        let Some(i) = app.tabs.iter().position(|t| t.id == *id) else {
-            continue;
-        };
-        apply_to_tab(app, o, i);
-    }
+    let opened = open(app, o, &files, folders_as_workspace);
     if o.always_on_top && !app.modes.always_on_top {
         app.pending_commands
             .push(crate::resources::cmd::IDM_VIEW_ALWAYSONTOP);
@@ -438,16 +509,12 @@ fn apply_to_tab(app: &mut App, o: &Options, i: usize) {
         let id = app.tabs[i].id;
         app.lsp.chosen.insert(id, l);
     }
+    if o.monitor {
+        app.start_monitoring(i);
+    }
     let tab = &mut app.tabs[i];
     if o.read_only || o.full_read_only.is_some() {
         tab.view.read_only = true;
-    }
-    if o.monitor {
-        if let Some(path) = tab.doc.path.clone() {
-            tab.view.monitoring = true;
-            tab.view.read_only = true;
-            tab.view.monitor_stamp = crate::app::file_stamp(&path);
-        }
     }
     if tab.doc.is_outside() {
         use crate::huge_view::Place;

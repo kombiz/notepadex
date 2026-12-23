@@ -213,7 +213,7 @@ impl Launch {
                 Some("-multiInst") => launch.multi_inst = true,
                 Some("-nosession") => launch.no_session = true,
                 Some("-systemtray") => launch.system_tray = true,
-                Some("-openFoldersAsWorkspace") => launch.folders_as_workspace = true,
+                Some(crate::cmdline::FOLDERS_AS_WORKSPACE) => launch.folders_as_workspace = true,
                 // Notepad++'s plugin DLLs are not loaded
                 Some("-noPlugin") => {
                     crate::npp::DISABLED.store(true, std::sync::atomic::Ordering::Relaxed)
@@ -295,6 +295,15 @@ impl Launch {
         self.session.is_none() && !self.new_window && !self.no_session
     }
 
+    /// The switches a running NotepadEX gets with the files.
+    pub fn switches(&self) -> Vec<String> {
+        let mut switches = self.cmdline.about_files().switches();
+        if self.folders_as_workspace {
+            switches.push(crate::cmdline::FOLDERS_AS_WORKSPACE.to_string());
+        }
+        switches
+    }
+
     /// Hands the files to the running NotepadEX. True when it took them:
     /// then this process has nothing more to do.
     pub fn hand_over(&self) -> bool {
@@ -312,7 +321,11 @@ impl Launch {
             return false;
         };
         let files = self.files.iter().map(|f| f.display().to_string()).collect();
-        nex_session::instance::hand_over(&dir, &nex_session::instance::Request { files })
+        let request = nex_session::instance::Request {
+            files,
+            switches: self.switches(),
+        };
+        nex_session::instance::hand_over(&dir, &request)
     }
 }
 
@@ -435,9 +448,8 @@ pub fn poll(app: &mut App, ctx: &egui::Context) {
         .map(|l| l.take())
         .unwrap_or_default();
     for request in requests {
-        for file in &request.files {
-            app.open_path(std::path::Path::new(file));
-        }
+        let files: Vec<PathBuf> = request.files.iter().map(PathBuf::from).collect();
+        crate::cmdline::handed_over(app, &files, &request.switches);
         // Bring the window to the front, as Notepad++ does.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
