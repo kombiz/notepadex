@@ -278,6 +278,8 @@ pub struct Views {
     pub last_top: Option<(u64, usize)>,
     /// The same for how far it was scrolled sideways, in columns.
     pub last_left: Option<(u64, f32)>,
+    /// The tabs side by side in the last frame.
+    pub side_by_side: Vec<u64>,
 }
 
 impl Default for Views {
@@ -293,6 +295,7 @@ impl Default for Views {
             panes: Vec::new(),
             last_top: None,
             last_left: None,
+            side_by_side: Vec::new(),
         }
     }
 }

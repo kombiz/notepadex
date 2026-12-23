@@ -37,6 +37,70 @@ fn views_scroll_both_ways_together() {
     });
 }
 
+/// Another document in one of the views is followed from where it is, and a
+/// text that fits stays.
+#[test]
+fn another_document_does_not_jump() {
+    isolated("panes::another_document_does_not_jump", || {
+        let files = [
+            ("a.txt", 400),
+            ("c.txt", 400),
+            ("b.txt", 400),
+            ("tiny.txt", 9),
+        ];
+        let paths = files.map(|(name, len)| {
+            let path = work_dir().join(name);
+            std::fs::write(&path, "x".repeat(len)).unwrap();
+            path
+        });
+        let mut ui = Ui::sized(false, &paths, egui::vec2(1000.0, 500.0));
+        let ctx = ui.h.ctx.clone();
+        let tab = |ui: &mut Ui, name: &str| {
+            let has = |t: &crate::app::Tab| t.name() == name;
+            ui.app().tabs.iter().position(has).unwrap()
+        };
+        let show = |ui: &mut Ui, name: &str| {
+            let index = tab(ui, name);
+            ui.app().activate(index);
+            ui.settle();
+        };
+        // on before there are two views
+        ui.app().run_command(&ctx, IDM_VIEW_SYNSCROLLH);
+        show(&mut ui, "a.txt");
+        let scroll = |ui: &mut Ui, name: &str, to: f32, other: &str| {
+            let (index, other) = (tab(ui, name), tab(ui, other));
+            ui.app().tabs[index].view.scroll_to_left = Some(to);
+            ui.settle();
+            ui.app().tabs[other].view.scroll_left.round()
+        };
+        for name in ["tiny.txt", "b.txt"] {
+            show(&mut ui, name);
+            ui.app().run_command(&ctx, IDM_VIEW_GOTO_ANOTHER_VIEW);
+            ui.settle();
+        }
+        show(&mut ui, "a.txt");
+        // apart, with scrolling together off
+        ui.app().run_command(&ctx, IDM_VIEW_SYNSCROLLH);
+        assert_eq!(scroll(&mut ui, "a.txt", 100.0, "b.txt"), 0.0);
+        ui.app().run_command(&ctx, IDM_VIEW_SYNSCROLLH);
+        assert_eq!(scroll(&mut ui, "a.txt", 110.0, "b.txt"), 10.0);
+        // another document in the view that leads
+        show(&mut ui, "c.txt");
+        assert_eq!(scroll(&mut ui, "c.txt", 5.0, "b.txt"), 15.0);
+        // one that fits, in the view that follows
+        show(&mut ui, "tiny.txt");
+        show(&mut ui, "a.txt");
+        for to in [120.0, 150.0] {
+            let (a, tiny) = (tab(&mut ui, "a.txt"), tab(&mut ui, "tiny.txt"));
+            ui.app().tabs[a].view.scroll_to_left = Some(to);
+            for _ in 0..4 {
+                ui.frame();
+                assert_eq!(ui.app().tabs[tiny].view.scroll_left, 0.0);
+            }
+        }
+    });
+}
+
 /// View > Synchronize Horizontal Scrolling: the other view goes along, at
 /// the distance it had.
 #[test]

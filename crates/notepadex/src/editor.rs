@@ -166,7 +166,8 @@ pub struct ViewState {
     pub scroll_left: f32,
     pub scroll_to_left: Option<f32>,
     /// `scroll_left` when View > Synchronize Horizontal Scrolling was
-    /// turned on: the views keep this distance.
+    /// turned on or the document came into view: the views keep this
+    /// distance.
     pub sync_left: f32,
     /// The minimap and the marks along the scroll bar (crate::minimap).
     pub map: crate::minimap::MapState,
@@ -2218,7 +2219,11 @@ fn show_editor(
     }
     if let Some(left) = view.scroll_to_left.take().filter(|_| !lay.is_wrapped()) {
         // (no further than the text goes: egui would draw one frame there)
-        let end = (content_w - outer.width()).max(0.0);
+        let bar = match content_h > outer.height() {
+            true => ui.spacing().scroll.allocated_width(),
+            false => 0.0,
+        };
+        let end = (content_w - (outer.width() - bar)).max(0.0);
         area = area.horizontal_scroll_offset((left * char_w).clamp(0.0, end));
     }
     area.show_viewport(ui, |ui, viewport| {
