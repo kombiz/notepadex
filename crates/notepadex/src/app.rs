@@ -4525,6 +4525,10 @@ impl App {
                 let (id, view) = (self.tabs[focused].id, &self.tabs[focused].view);
                 let (left, moved) = (view.scroll_left, view.scroll_left - view.sync_left);
                 let last = self.views.last_left.replace((id, left));
+                for tab in &mut self.tabs {
+                    // (left over where no text editor took it)
+                    tab.view.scroll_to_left = None;
+                }
                 if self.sync_scroll.1 && last.is_some_and(|(i, l)| i == id && l != left) {
                     let v = self.tabs[focused].split.view;
                     for w in crate::views::view_ids(self) {

@@ -2217,7 +2217,9 @@ fn show_editor(
         area = area.vertical_scroll_offset((view.scroll_top + shift as f32 * row_h).max(0.0));
     }
     if let Some(left) = view.scroll_to_left.take().filter(|_| !lay.is_wrapped()) {
-        area = area.horizontal_scroll_offset((left * char_w).max(0.0));
+        // (no further than the text goes: egui would draw one frame there)
+        let end = (content_w - outer.width()).max(0.0);
+        area = area.horizontal_scroll_offset((left * char_w).clamp(0.0, end));
     }
     area.show_viewport(ui, |ui, viewport| {
         ui.set_min_size(vec2(
@@ -2257,7 +2259,9 @@ fn show_editor(
             // top: without it the line before would show its last pixels
             // and count as the first line shown
             let y = origin.y + row as f32 * row_h + ui.spacing().item_spacing.y;
-            let target = Rect::from_min_size(pos2(origin.x, y), vec2(1.0, viewport.height()));
+            // (sideways the text stays where it is)
+            let x = origin.x + viewport.left() + ui.spacing().item_spacing.x;
+            let target = Rect::from_min_size(pos2(x, y), viewport.size());
             ui.scroll_to_rect(target, Some(egui::Align::TOP));
         }
 
