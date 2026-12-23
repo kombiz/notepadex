@@ -795,8 +795,9 @@ impl App {
             UiBuilder::new().layer_id(layer).max_rect(full),
         );
         for (i, (rect, direction, cursor)) in zones.into_iter().enumerate() {
+            // for the pointer only: Tab does not stop here
             let resp = edges
-                .interact(rect, Id::unique(("window-edge", i)), Sense::drag())
+                .interact(rect, Id::unique(("window-edge", i)), Sense::DRAG)
                 .on_hover_cursor(cursor);
             crate::a11y::hidden(&resp);
             if resp.drag_started() {

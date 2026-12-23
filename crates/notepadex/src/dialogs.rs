@@ -1422,55 +1422,65 @@ fn show_message(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let mut close = false;
-    let native = crate::os_window::native(ctx);
-    let body = |ui: &mut egui::Ui, close: &mut bool| {
-        ui.set_min_width(300.0);
-        if !native {
-            ui.heading(&title);
-            ui.add_space(8.0);
+    let dismissed = message_box(ctx, "message-box", &title, &text, |ui| {
+        if ui
+            .add_sized([75.0, 22.0], egui::Button::new("OK"))
+            .clicked()
+        {
+            close = true;
         }
-        // screen readers: the message with the title as the box opens
-        if !native {
-            crate::a11y::dialog(ui, &title, true);
+        // Enter is OK, as in a Windows message box
+        if crate::os_window::native(ctx) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            close = true;
         }
-        crate::a11y::describe_dialog(ui, &text, native);
-        ui.label(&text);
-        ui.add_space(12.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add_sized([75.0, 22.0], egui::Button::new("OK"))
-                .clicked()
-            {
-                *close = true;
-            }
-        });
-    };
-    if native {
-        // a message box: modal, in a window of its own with the title
-        let style = ctx.global_style();
-        let frame = egui::Frame::central_panel(&style)
-            .fill(style.visuals.window_fill)
-            .inner_margin(14);
-        let mut spec =
-            crate::os_window::Spec::new("message-box", title.clone(), egui::vec2(340.0, 90.0));
-        spec.modal = true;
-        spec.auto_height = true;
-        let mut open = true;
-        let (_, shown) = crate::os_window::show(ctx, spec, &mut open, frame, |ui| {
-            ui.set_width(340.0);
-            body(ui, &mut close);
-            // Enter is OK, as in a Windows message box
-            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                close = true;
-            }
-        });
-        close |= !open || shown.escape;
-    } else {
-        egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| body(ui, &mut close));
-    }
-    if close {
+    });
+    if close || dismissed {
         app.dialogs.message = None;
     }
+}
+
+/// A message box: modal, in a window of its own where possible. `buttons`
+/// go at the bottom right, the last one first. Returns whether Escape or
+/// the window's close button dismissed it.
+pub fn message_box(
+    ctx: &egui::Context,
+    key: &str,
+    title: &str,
+    text: &str,
+    buttons: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let native = crate::os_window::native(ctx);
+    let body = |ui: &mut egui::Ui| {
+        ui.set_min_width(300.0);
+        if !native {
+            ui.heading(title);
+            ui.add_space(8.0);
+            // screen readers: the message with the title as the box opens
+            crate::a11y::dialog(ui, title, true);
+        }
+        crate::a11y::describe_dialog(ui, text, native);
+        ui.label(text);
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), buttons);
+    };
+    if !native {
+        let shown = egui::Modal::new(egui::Id::unique(key)).show(ctx, body);
+        let escape =
+            |i: &mut egui::InputState| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+        return shown.is_top_modal && ctx.input_mut(escape);
+    }
+    let style = ctx.global_style();
+    let frame = egui::Frame::central_panel(&style)
+        .fill(style.visuals.window_fill)
+        .inner_margin(14);
+    let mut spec = crate::os_window::Spec::new(key, title, egui::vec2(340.0, 90.0)).modal(true);
+    spec.auto_height = true;
+    let mut open = true;
+    let (_, shown) = crate::os_window::show(ctx, spec, &mut open, frame, |ui| {
+        ui.set_width(340.0);
+        body(ui);
+    });
+    !open || shown.escape
 }
 
 fn show_run_macro(app: &mut App, ctx: &egui::Context) {

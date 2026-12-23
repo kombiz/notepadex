@@ -654,3 +654,118 @@ fn encoding_loses_no_characters() {
         problems.finish();
     });
 }
+
+/// File > Reload from Disk asks before it loses changes.
+#[test]
+fn reload_asks_before_changes_are_lost() {
+    isolated("menus::reload_asks_before_changes_are_lost", || {
+        let path = work_dir().join("text.txt");
+        std::fs::write(&path, "apple").unwrap();
+        let mut ui = Ui::sized(false, std::slice::from_ref(&path), TALL);
+        let press = |ui: &mut Ui, name: &str| {
+            let button = buttons(ui).into_iter().find(|b| b.label == name);
+            ui.click_at(button.unwrap_or_else(|| panic!("no {name}")).rect.center());
+        };
+        // not changed here: no question
+        std::fs::write(&path, "pear").unwrap();
+        ui.key(CTRL, Key::R);
+        assert_eq!(ui.text(), "pear");
+
+        ui.app().doc().replace_range(0, 0, "my ");
+        ui.key(CTRL, Key::R);
+        assert_eq!(ui.text(), "my pear", "it did not ask");
+        press(&mut ui, "No");
+        assert_eq!(
+            (ui.text().as_str(), ui.app().doc().is_dirty()),
+            ("my pear", true)
+        );
+        ui.key(CTRL, Key::R);
+        press(&mut ui, "Yes");
+        assert_eq!(
+            (ui.text().as_str(), ui.app().doc().is_dirty()),
+            ("pear", false)
+        );
+    });
+}
+
+/// While a question about a file is open nothing goes on behind it, and the
+/// keyboard is in it, then in the text again.
+#[test]
+fn nothing_goes_on_behind_a_question_about_a_file() {
+    use crate::macros::Step;
+    use crate::resources::cmd::{IDM_FILE_RELOAD, IDM_FILE_SAVE};
+    isolated(
+        "menus::nothing_goes_on_behind_a_question_about_a_file",
+        || {
+            let mut problems = Problems::default();
+            let path = work_dir().join("text.txt");
+            std::fs::write(&path, "apple").unwrap();
+            let mut ui = Ui::sized(false, std::slice::from_ref(&path), TALL);
+            ui.app().doc().replace_range(0, 0, "my ");
+            ui.app().tab().view.focus = true;
+            ui.settle();
+            let mut check = |ui: &mut Ui, what: &str, text: &str| {
+                let file = std::fs::read_to_string(&path).unwrap_or_default();
+                let is = (ui.text(), file);
+                let ok = is == (text.to_string(), "apple".to_string());
+                problems.check(ok, || format!("{what}: {is:?}"));
+            };
+            let says = |ui: &Ui, text: &str| {
+                (ui.seen().iter()).any(|s| s.label.contains(text) || s.value.contains(text))
+            };
+            let asks = |ui: &Ui| says(ui, "lose the changes");
+
+            ui.key(CTRL, Key::R);
+            assert!(says(&ui, "text.txt\"\n"), "which file?");
+            ui.type_text("y");
+            ui.key(CTRL, Key::S);
+            check(&mut ui, "keys", "my apple");
+            let root = egui::ViewportId::ROOT;
+            let window = ui.h.input_mut().viewports.get_mut(&root).unwrap();
+            window.events.push(egui::ViewportEvent::Close);
+            ui.settle();
+            let held = ui.window.iter().any(|c| c == "CancelClose");
+            assert!(held && asks(&ui) && !says(&ui, "Save file"), "close button");
+            ui.key(Modifiers::NONE, Key::Escape);
+            assert!(!asks(&ui), "Escape");
+            ui.type_text("1");
+            check(&mut ui, "Escape", "my 1apple");
+            // Enter is the answer that loses nothing
+            ui.key(CTRL, Key::R);
+            ui.key(Modifiers::NONE, Key::Enter);
+            assert!(!asks(&ui), "Enter");
+            ui.type_text("2");
+            check(&mut ui, "Enter", "my 12apple");
+
+            let ctx = ui.h.ctx.clone();
+            let steps = [
+                Step::Command(IDM_FILE_RELOAD),
+                Step::Text("macro".into()),
+                Step::Command(IDM_FILE_SAVE),
+            ];
+            ui.app().play_steps(&ctx, &steps);
+            ui.settle();
+            assert!(asks(&ui));
+            check(&mut ui, "macro", "my 12apple");
+            for key in [Key::Tab, Key::Enter] {
+                ui.key(Modifiers::NONE, key);
+            }
+            check(&mut ui, "Tab to Yes", "apple");
+
+            // a deleted file: Tab goes to No and back to Yes, which keeps it
+            std::fs::remove_file(&path).unwrap();
+            let deleted = |ui: &Ui| says(ui, "Keep this file");
+            for _ in 0..200 {
+                ui.frame();
+            }
+            assert!(deleted(&ui));
+            for key in [Key::Tab, Key::Tab, Key::Enter] {
+                ui.key(Modifiers::NONE, key);
+            }
+            ui.type_text("3");
+            let is = (deleted(&ui), ui.text());
+            problems.check(is == (false, "apple3".into()), || format!("{is:?}"));
+            problems.finish();
+        },
+    );
+}

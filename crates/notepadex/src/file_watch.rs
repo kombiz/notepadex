@@ -26,6 +26,10 @@ pub struct Watch {
     next: f64,
     /// The question on screen.
     asking: Option<Ask>,
+    /// Its button had the keyboard.
+    focused: bool,
+    /// Answered in the main window: the keyboard goes back to the text.
+    answered: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,6 +38,8 @@ enum Ask {
     Reload(u64),
     /// Deleted: keep it in the editor?
     Keep(u64),
+    /// File > Reload from Disk of a changed document: lose the changes?
+    Discard(u64),
 }
 
 /// The File Status Auto-Detection choice.
@@ -58,6 +64,22 @@ pub fn detection(app: &App) -> Option<Detection> {
 }
 
 impl Watch {
+    /// A question is open: nothing goes on behind it.
+    pub fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// Whether a question was answered in the main window. egui takes no
+    /// focus under a modal, and counts it as open for one more frame.
+    pub fn gives_keyboard_back(&mut self, ctx: &egui::Context) -> bool {
+        if !self.answered {
+            return false;
+        }
+        ctx.request_repaint();
+        self.answered = ctx.memory(|m| m.top_modal_layer().is_some());
+        !self.answered
+    }
+
     /// The document of `tab` was just written to or read from `path`.
     pub fn synced(&mut self, tab: u64, path: PathBuf) {
         let stamp = file_stamp(&path);
@@ -133,28 +155,64 @@ fn look(watch: &mut Watch, tab: u64, path: &std::path::Path) -> Change {
 /// Reloads the document of tab `index` from its file. Returns false when
 /// it could not be read.
 pub fn reload(app: &mut App, index: usize, go_to_end: bool) -> bool {
+    let id = app.tabs[index].id;
+    read_again(app, index, go_to_end, Ask::Reload(id)).is_ok()
+}
+
+/// File > Reload from Disk: asks first when changes would be lost.
+pub fn reload_command(app: &mut App) {
+    let id = app.tab().id;
+    if app.tab().doc.path.is_none() {
+        return;
+    }
+    if app.tab().doc.is_dirty() {
+        app.watch.asking.get_or_insert(Ask::Discard(id));
+    } else {
+        reload_from_disk(app, id);
+    }
+}
+
+fn reload_from_disk(app: &mut App, id: u64) {
+    let Some(index) = app.tabs.iter().position(|t| t.id == id) else {
+        return;
+    };
+    if let Err(e) = read_again(app, index, false, Ask::Discard(id)) {
+        app.dialogs.message("Reload failed", e.to_string());
+    }
+}
+
+/// `question` is what to ask when the text changes before the file is read
+/// (the web app).
+fn read_again(app: &mut App, index: usize, go_to_end: bool, question: Ask) -> std::io::Result<()> {
+    let id = app.tabs[index].id;
     let Some(path) = app.tabs[index].doc.path.clone() else {
-        return false;
+        return Err(std::io::ErrorKind::NotFound.into());
     };
     // the web app: reloaded once the browser has read it
     #[cfg(target_arch = "wasm32")]
     {
-        let id = app.tabs[index].id;
+        let text = app.tabs[index].doc.text_state();
         let again = move |app: &mut App| {
-            if let Some(i) = app.tabs.iter().position(|t| t.id == id) {
+            let Some(i) = app.tabs.iter().position(|t| t.id == id) else {
+                return;
+            };
+            if !app.tabs[i].doc.is_state(&text) {
+                app.watch.asking.get_or_insert(question);
+            } else if matches!(question, Ask::Discard(_)) {
+                reload_from_disk(app, id);
+            } else {
                 reload(app, i, go_to_end);
             }
         };
         if crate::platform::web_fs::wait_for(&path, again) {
-            return true;
+            return Ok(());
         }
     }
-    let loaded = crate::huge_view::open(app, &path)
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = question;
+    let doc = crate::huge_view::open(app, &path)
         .or_else(|| crate::repl::load_notebook(&path))
-        .unwrap_or_else(|| crate::editorconfig::load(app, &path));
-    let Ok(doc) = loaded else {
-        return false;
-    };
+        .unwrap_or_else(|| crate::editorconfig::load(app, &path))?;
     let tab = &mut app.tabs[index];
     let caret = tab.doc.sel.caret;
     tab.doc = doc;
@@ -162,9 +220,8 @@ pub fn reload(app: &mut App, index: usize, go_to_end: bool) -> bool {
     tab.doc
         .set_caret(if go_to_end { end } else { caret.min(end) }, false);
     tab.view.reveal_caret = go_to_end;
-    let id = tab.id;
     app.watch.synced(id, path);
-    true
+    Ok(())
 }
 
 /// Every frame: looks at the files now and then and asks what to do.
@@ -238,15 +295,25 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// The window's close button waits for the answer to an open question.
+pub fn holds_window(app: &App, ctx: &egui::Context) -> bool {
+    let holds = app.watch.is_asking() && !app.is_exiting();
+    if holds {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    }
+    holds
+}
+
 fn ask(app: &mut App, ctx: &egui::Context) {
     let Some(asking) = app.watch.asking else {
         return;
     };
     let id = match asking {
-        Ask::Reload(id) | Ask::Keep(id) => id,
+        Ask::Reload(id) | Ask::Keep(id) | Ask::Discard(id) => id,
     };
     let Some(index) = app.tabs.iter().position(|t| t.id == id) else {
         app.watch.asking = None;
+        app.watch.focused = false;
         return;
     };
     let tab = &app.tabs[index];
@@ -266,6 +333,13 @@ fn ask(app: &mut App, ctx: &egui::Context) {
                 crate::remote::shown(&path)
             ),
         ),
+        Ask::Discard(_) => (
+            "Reload",
+            format!(
+                "\"{}\"\n\nAre you sure you want to reload this file and lose the changes made in NotepadEX?",
+                crate::remote::shown(&path)
+            ),
+        ),
         Ask::Keep(_) => (
             "Keep non existing file",
             format!(
@@ -274,26 +348,31 @@ fn ask(app: &mut App, ctx: &egui::Context) {
             ),
         ),
     };
+    // Enter and Escape give the answer that loses nothing
+    let safe = matches!(asking, Ask::Keep(_));
     let mut answer = None;
-    egui::Modal::new(egui::Id::unique("file_status_changed")).show(ctx, |ui| {
-        ui.set_max_width(420.0);
-        ui.strong(title);
-        ui.add_space(4.0);
-        ui.label(text);
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("Yes").clicked() {
-                answer = Some(true);
+    let focused = &mut app.watch.focused;
+    let dismissed = crate::dialogs::message_box(ctx, "file-status", title, &text, |ui| {
+        for yes in [false, true] {
+            let button = egui::Button::new(if yes { "Yes" } else { "No" });
+            let button = ui.add_sized([75.0, 22.0], button);
+            if button.clicked() {
+                answer = Some(yes);
             }
-            if ui.button("No").clicked() {
-                answer = Some(false);
+            // once: Tab goes on from there
+            if yes == safe && !*focused {
+                *focused = button.has_focus();
+                button.request_focus();
             }
-        });
+        }
     });
+    let answer = answer.or(dismissed.then_some(safe));
     let Some(yes) = answer else {
         return;
     };
     app.watch.asking = None;
+    app.watch.focused = false;
+    app.watch.answered = !crate::os_window::native(ctx);
     match (asking, yes) {
         (Ask::Reload(_), true) => {
             let go_to_end = detection(app).is_some_and(|d| d.go_to_end);
@@ -307,6 +386,8 @@ fn ask(app: &mut App, ctx: &egui::Context) {
         // not reloaded: the document no longer matches its file
         (Ask::Reload(_), false) | (Ask::Keep(_), true) => app.tabs[index].doc.mark_dirty(),
         (Ask::Keep(_), false) => app.remove_tab(id),
+        (Ask::Discard(_), true) => reload_from_disk(app, id),
+        (Ask::Discard(_), false) => {}
     }
 }
 
