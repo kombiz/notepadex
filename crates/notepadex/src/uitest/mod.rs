@@ -22,6 +22,7 @@ mod clones;
 mod driver;
 mod launch;
 mod menus;
+mod panes;
 mod raster;
 mod search;
 
