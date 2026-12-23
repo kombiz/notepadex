@@ -11,23 +11,43 @@ const CTRL: Modifiers = Modifiers {
     ..Modifiers::NONE
 };
 
+/// Opens files with these names and texts, with no language server for
+/// them, and `api` as the user's own autoCompletion file.
+fn open(files: &[(&str, &str)], api: (&str, &str)) -> Ui {
+    let settings = crate::app::config_dir();
+    std::fs::create_dir_all(settings.join("autoCompletion")).unwrap();
+    std::fs::write(
+        settings.join("lsp.json"),
+        r#"{"enabled": false, "auto_install": false}"#,
+    )
+    .unwrap();
+    let xml = format!(
+        "<NotepadPlus><AutoComplete>{}</AutoComplete></NotepadPlus>",
+        api.1
+    );
+    std::fs::write(settings.join("autoCompletion").join(api.0), xml).unwrap();
+    let path = |(name, text): &(&str, &str)| {
+        let path = work_dir().join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let paths: Vec<_> = files.iter().map(path).collect();
+    Ui::sized(false, &paths, egui::vec2(1000.0, 700.0))
+}
+
 /// Edit > Auto-Completion > Function Completion lists the functions of the
 /// language, from Notepad++'s files or the user's own.
 #[test]
 fn function_completion_lists_functions() {
     isolated("autocomplete::function_completion_lists_functions", || {
-        let own = crate::app::config_dir().join("autoCompletion");
-        std::fs::create_dir_all(&own).unwrap();
-        let xml = r#"<NotepadPlus><AutoComplete>
-            <KeyWord name="gossamer" func="yes" /></AutoComplete></NotepadPlus>"#;
-        std::fs::write(own.join("lua.xml"), xml).unwrap();
-        let files = [("a.php", "array_ma"), ("b.lua", "GOSS"), ("c.py", "PRIN")];
-        let paths = files.map(|(name, text)| {
-            let path = work_dir().join(name);
-            std::fs::write(&path, text).unwrap();
-            path
-        });
-        let mut ui = Ui::sized(false, &paths, egui::vec2(1000.0, 700.0));
+        let files = [
+            ("a.php", "array_ma"),
+            ("b.lua", "GOSS"),
+            ("c.py", "PRIN"),
+            ("d.cs", "x = Console.WriteL"),
+        ];
+        let api = r#"<KeyWord name="gossamer" func="yes" />"#;
+        let mut ui = open(&files, ("lua.xml", api));
         let mut lists = |index: usize| {
             ui.app().activate(index);
             ui.settle();
@@ -44,7 +64,37 @@ fn function_completion_lists_functions() {
         assert_eq!(lists(1), [("gossamer".to_string(), true)]);
         // Python's file tells upper and lower case apart
         assert_eq!(lists(2), []);
+        // the name before the point goes with it, and is replaced
+        assert_eq!(lists(3), [("Console.WriteLine".to_string(), true)]);
+        ui.key(CTRL, Key::Space);
+        ui.key(Modifiers::NONE, Key::Tab);
+        assert_eq!(ui.text(), "x = Console.WriteLine");
+
+        // the list is of the word before the caret, or gone
+        ui.app().activate(0);
+        ui.app().doc().replace_range(0, 8, "array_ma + $total");
+        for leave in [Key::End, Key::ArrowLeft, Key::Backspace] {
+            ui.app().doc().set_caret(8, false);
+            ui.settle();
+            ui.key(CTRL, Key::Space);
+            let labels = |ui: &mut Ui| -> Vec<String> {
+                let list = ui.app().tab().view.lsp.completion.clone();
+                let entries = list.map(|l| l.entries).unwrap_or_default();
+                entries.into_iter().map(|e| e.label).collect()
+            };
+            assert_eq!(labels(&mut ui), ["array_map"], "{leave:?}");
+            ui.key(Modifiers::NONE, leave);
+            match leave {
+                Key::End => assert!(labels(&mut ui).is_empty()),
+                Key::ArrowLeft => assert_eq!(labels(&mut ui), ["array_map"]),
+                // array_m
+                _ => assert!(labels(&mut ui).len() > 1),
+            }
+        }
+        assert_eq!(ui.text(), "array_m + $total");
+
         // Word Completion on input, in a file with a language
+        ui.app().activate(2);
         ui.app().doc().replace_range(0, 4, "gossip ");
         ui.app().tab().view.focus = true;
         ui.settle();
