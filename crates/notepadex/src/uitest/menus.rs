@@ -15,7 +15,7 @@ const CTRL: Modifiers = Modifiers {
 };
 
 /// Tall enough for the longest menu.
-const TALL: egui::Vec2 = egui::vec2(1400.0, 1900.0);
+pub const TALL: egui::Vec2 = egui::vec2(1400.0, 1900.0);
 
 pub const SAMPLE: &str =
     "Third line\nfirst Line\nsecond line\nfirst Line\n\n  indented \n3\n1\n2\n";
@@ -95,7 +95,7 @@ fn new_buttons(ui: &Ui, before: &[Seen]) -> Vec<Seen> {
         .filter(|b| {
             !before
                 .iter()
-                .any(|a| a.label == b.label && a.rect == b.rect)
+                .any(|a| a.label == b.label && a.rect.min == b.rect.min)
         })
         .collect()
 }
@@ -181,7 +181,7 @@ fn close_menus(ui: &mut Ui) {
 
 /// Some dialogs are kept outside the program's state: they would still be
 /// open for the next entry.
-fn close_dialogs(ui: &mut Ui) {
+pub fn close_dialogs(ui: &mut Ui) {
     for _ in 0..3 {
         let Some(close) = ui.seen().into_iter().find(|s| {
             s.dialog.is_some()
@@ -205,11 +205,15 @@ fn nothing_to_see(name: &str) -> bool {
 }
 
 /// The entry's name without its tick and its shortcut.
-fn plain(path: &[String]) -> String {
+pub fn plain(path: &[String]) -> String {
     let names: Vec<&str> = path
         .iter()
         .map(|p| {
             let p = p.trim_start_matches("✔ ");
+            // "Ctrl+Numpad 2"
+            if let Some((name, _)) = p.split_once(" Ctrl+Numpad ") {
+                return name;
+            }
             match p.rsplit_once(' ') {
                 Some((name, key)) if is_shortcut(key) => name,
                 _ => p,
@@ -302,6 +306,8 @@ fn try_case(case: &Case, entry: &Entry, problems: &mut Problems) {
 struct State {
     texts: Vec<(String, String)>,
     selection: String,
+    /// The colours of the tabs.
+    colours: Vec<Option<u8>>,
     screen: Vec<String>,
     clipboard: String,
     settings: String,
@@ -330,6 +336,7 @@ impl State {
                 .iter()
                 .map(|t| (t.name(), t.doc.text().to_string()))
                 .collect(),
+            colours: app.tabs.iter().map(|t| t.colour).collect(),
             selection: format!("{:?} {:?}", app.active, app.tabs[app.active].doc.sel),
             screen,
             clipboard,
@@ -359,6 +366,9 @@ impl State {
         if self.selection != after.selection {
             out.push("selection".to_string());
         }
+        if self.colours != after.colours {
+            out.push("tab colours".to_string());
+        }
         if self.clipboard != after.clipboard {
             out.push(format!("clipboard {:?}", after.clipboard));
         }
@@ -385,6 +395,34 @@ impl State {
     }
 }
 
+/// The paths of the entries of the menu `title` that can be chosen.
+pub fn entries_of(title: &str) -> Vec<Vec<String>> {
+    let mut ui = sample();
+    let all = entries(&mut ui, title);
+    all.into_iter()
+        .filter(|e| e.enabled)
+        .map(|e| e.path)
+        .collect()
+}
+
+/// A fresh NotepadEX in which the entry at `path` was clicked.
+pub fn open_entry(path: &[String], dark: bool) -> Option<Ui> {
+    open_entry_sized(path, dark, TALL)
+}
+
+pub fn open_entry_sized(path: &[String], dark: bool, size: egui::Vec2) -> Option<Ui> {
+    let mut ui = Ui::sized(dark, &files(), size);
+    let (label, menu) = path.split_last().unwrap();
+    let wanted = plain(std::slice::from_ref(label));
+    let list = open(&mut ui, menu);
+    let item = list
+        .iter()
+        .find(|i| i.enabled && plain(std::slice::from_ref(&i.label)) == wanted)?;
+    ui.click_at(item.rect.center());
+    ui.hover(pos2(size.x - 30.0, size.y - 60.0));
+    Some(ui)
+}
+
 /// Clicks every entry of the menu `title`, each in a fresh NotepadEX.
 fn try_menu(title: &str) {
     let mut problems = Problems::default();
@@ -409,7 +447,10 @@ fn try_menu(title: &str) {
         let before = State::of(&mut ui);
         let (label, menu) = e.path.split_last().unwrap();
         let list = open(&mut ui, menu);
-        let Some(item) = list.iter().find(|i| i.label == *label) else {
+        let Some(item) = list
+            .iter()
+            .find(|i| plain(std::slice::from_ref(&i.label)) == plain(std::slice::from_ref(label)))
+        else {
             problems.add(format!("{name}: not in its menu the second time"));
             continue;
         };
@@ -463,9 +504,8 @@ fn try_menu(title: &str) {
 
 macro_rules! menus {
     ($($test:ident $title:literal,)*) => {
-        // a click is still lost now and then: run them by hand until then
         $(#[test]
-        #[ignore = "a sweep of a whole menu, not yet reliable: cargo test uitest::menus -- --ignored"]
+        #[ignore = "takes minutes: cargo test -p notepadex uitest:: -- --include-ignored"]
         fn $test() {
             isolated(concat!("menus::", stringify!($test)), || try_menu($title));
         })*
@@ -483,8 +523,8 @@ menus! {
     tools "Tools",
     macros "Macro",
     run "Run",
-    plugins "Plugins",
-    extensions "Extensions",
+    plugins "NPP Plug-Ins",
+    extensions "Zed Extensions",
     agents "Agents",
     window "Window",
     help "?",
@@ -508,6 +548,111 @@ fn opens_menus() {
         let first = picture.px[0];
         assert!(picture.px.iter().any(|p| *p != first), "an empty window");
     });
+}
+
+/// The menus of Notepad++ plugins and of Zed extensions say which is which.
+#[test]
+fn plugins_and_extensions_are_named_apart() {
+    isolated("menus::plugins_and_extensions_are_named_apart", || {
+        for (menu, entry) in [
+            ("NPP Plug-Ins", "Plugins Admin..."),
+            ("Zed Extensions", "Zed Extensions Manager..."),
+        ] {
+            let mut ui = sample();
+            let list = open(&mut ui, &[menu.to_string()]);
+            assert!(
+                list.iter().any(|e| e.label == entry),
+                "no {entry} in {list:?}"
+            );
+        }
+    });
+}
+
+/// Menu entries that are in the palette in another way, or are no commands.
+const NOT_IN_PALETTE: &[(&str, &str)] = &[
+    ("File > Export Markdown", "a menu, greyed out here"),
+    ("File > Recent Folders", "a menu, greyed out here"),
+    ("View > Hex Editor", "HEX-Editor: View in HEX"),
+    (
+        "NPP Plug-Ins > DSpellCheck > Change Current Language > Spell Check Enabled",
+        "Spell Check Document Automatically",
+    ),
+    (
+        "NPP Plug-Ins > DSpellCheck > Change Current Language > More Languages...",
+        "Manage Dictionaries...",
+    ),
+    (
+        "Zed Extensions > Icon Theme > No extension icon themes installed",
+        "says so",
+    ),
+    ("Zed Extensions > 1 extension(s) installed", "says so"),
+];
+
+/// Every command of the menus is in the command palette under the name it
+/// has in its menu.
+#[test]
+fn palette_has_every_menu_command() {
+    isolated("menus::palette_has_every_menu_command", || {
+        let mut problems = Problems::default();
+        let mut ui = sample();
+        ui.app().palette.show(">");
+        ui.settle();
+        ui.app().palette.close();
+        ui.settle();
+        let titles: Vec<String> = bar(&ui).into_iter().map(|b| b.label).collect();
+        for title in titles {
+            for e in entries(&mut ui, &title) {
+                let name = plain(&e.path);
+                // the palette without ">" lists the open documents
+                let document = title == "Window" && name.contains(": ");
+                if document || NOT_IN_PALETTE.iter().any(|(n, _)| *n == name) {
+                    continue;
+                }
+                let leaf = bare(&plain(&e.path[e.path.len() - 1..]));
+                let there = ui.app().palette.commands().any(|p| {
+                    let label = bare(&p.label);
+                    label.starts_with(&leaf) || label.contains(&format!(": {leaf}"))
+                });
+                problems.check(there, || format!("{name}: not in the command palette"));
+            }
+        }
+        problems.finish();
+    });
+}
+
+/// Typing "spell" in the palette finds the spell checker, and running what
+/// it finds works.
+#[test]
+fn palette_finds_the_spell_checker() {
+    isolated("menus::palette_finds_the_spell_checker", || {
+        let mut ui = sample();
+        ui.app().palette.show(">");
+        ui.settle();
+        ui.type_text("spell");
+        let rows = ui.app().palette.rows(&[], 1, &|_| None);
+        println!("{:#?}", rows.iter().map(|r| &r.label).collect::<Vec<_>>());
+        assert!(rows[0].label.contains("Spell"), "{:?}", rows[0]);
+        for name in [
+            "Spell Check Document Automatically",
+            "Next Misspelling",
+            "Manage Dictionaries...",
+        ] {
+            assert!(
+                rows.iter().take(15).any(|r| r.label.ends_with(name)),
+                "no {name}"
+            );
+        }
+        ui.app().palette.show(">Spell Check Document Automatically");
+        ui.settle();
+        let before = ui.app().spell.auto;
+        ui.key(Modifiers::NONE, Key::Enter);
+        assert_ne!(ui.app().spell.auto, before);
+    });
+}
+
+/// A command's name for comparing: without its dots, in lower case.
+fn bare(name: &str) -> String {
+    name.trim_end_matches(['.', '…']).trim().to_lowercase()
 }
 
 /// Chooses `name` in the Encoding menu.

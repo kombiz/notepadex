@@ -22,7 +22,7 @@ pub const LOCAL: &str = "nexmd-local://";
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The largest texture side a picture is shown at (larger ones are scaled
 /// down).
-const MAX_SIDE: u32 = 4096;
+pub const MAX_SIDE: u32 = 4096;
 
 /// What the Markdown viewer puts before a path with no scheme: the folder
 /// of the document at `path` (none for a new document).
@@ -35,7 +35,7 @@ pub fn base_uri(path: Option<&Path>) -> String {
 }
 
 /// `%20` and the like, decoded.
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -125,6 +125,7 @@ fn font_resolver() -> &'static usvg::FontdbResolver {
             for data in egui_fonts.font_data.values() {
                 db.load_font_data((*data.font).as_ref().to_vec());
             }
+            db.load_font_data(nex_diagram::HAND.to_vec());
             for file in [
                 "KaTeX_SansSerif-Regular.ttf",
                 "KaTeX_SansSerif-Bold.ttf",

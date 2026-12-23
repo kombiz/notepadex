@@ -20,11 +20,10 @@ use egui::ColorImage;
 use egui::{pos2, vec2, Color32, Context, FontId, Painter, Rect, TextureId};
 
 /// The tallest a picture is drawn, in points (it keeps its proportions).
-const MAX_HEIGHT: f32 = 480.0;
+pub const MAX_HEIGHT: f32 = 480.0;
 /// The room between pictures on a row, and above and below them.
 const GAP: f32 = 6.0;
 
-#[cfg(not(target_arch = "wasm32"))]
 /// The extensions of the picture files a drop links in the note.
 const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"];
 
@@ -33,10 +32,21 @@ pub fn images_of(text: &str) -> Vec<String> {
     if !text.contains("![") && !text.to_ascii_lowercase().contains("<img") {
         return Vec::new();
     }
-    use pulldown_cmark::{Event, Parser, Tag};
+    use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
     let mut out = Vec::new();
-    for event in Parser::new(text) {
+    for event in Parser::new_ext(text, Options::ENABLE_WIKILINKS) {
         match event {
+            // Obsidian's `![[picture.png]]`; another note is no picture
+            Event::Start(Tag::Image {
+                dest_url,
+                link_type: LinkType::WikiLink { .. },
+                ..
+            }) => {
+                let name = dest_url.rsplit('.').next().unwrap_or_default();
+                if PICTURES.contains(&name.to_ascii_lowercase().as_str()) {
+                    out.push(dest_url.to_string());
+                }
+            }
             Event::Start(Tag::Image { dest_url, .. }) if !dest_url.is_empty() => {
                 out.push(dest_url.to_string())
             }
@@ -47,6 +57,17 @@ pub fn images_of(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Whether line `text` is a picture and nothing else: the picture then
+/// stands in its place.
+pub fn only_picture(text: &str) -> bool {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    let t = text.trim();
+    t.starts_with("![")
+        && Parser::new_ext(t, Options::ENABLE_WIKILINKS)
+            .into_offset_iter()
+            .any(|(e, r)| matches!(e, Event::Start(Tag::Image { .. })) && r == (0..t.len()))
 }
 
 /// How a picture under a line shows.
@@ -70,7 +91,18 @@ pub struct Placed {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LinePics {
     pub rows: usize,
+    /// They stand in place of the line's text.
+    pub over: bool,
     pub placed: Vec<Placed>,
+}
+
+/// The size a picture is drawn at: scaled down to fit `width` and
+/// [`MAX_HEIGHT`].
+pub fn fit(size: egui::Vec2, width: f32) -> egui::Vec2 {
+    let scale = (width.max(32.0) / size.x.max(1.0))
+        .min(MAX_HEIGHT / size.y.max(1.0))
+        .min(1.0);
+    size * scale
 }
 
 /// Lays out pictures of the sizes given (None: not loaded, or failed) left
@@ -82,10 +114,7 @@ pub fn place(sizes: &[Option<egui::Vec2>], width: f32, row_h: f32) -> (Vec<Rect>
     let (mut x, mut y, mut tallest) = (0.0f32, GAP, 0.0f32);
     for size in sizes {
         let size = match size {
-            Some(s) if s.x > 0.0 && s.y > 0.0 => {
-                let scale = (width / s.x).min(MAX_HEIGHT / s.y).min(1.0);
-                *s * scale
-            }
+            Some(s) if s.x > 0.0 && s.y > 0.0 => fit(*s, width),
             // a note in place of the picture: a row of the width
             _ => vec2(width, row_h),
         };
@@ -107,11 +136,18 @@ pub fn place(sizes: &[Option<egui::Vec2>], width: f32, row_h: f32) -> (Vec<Rect>
 
 /// Once a frame, before the editor lays out its rows: the pictures of
 /// every line that names some, loaded (or loading) and placed in `width`.
-pub fn size(ctx: &Context, live: &mut crate::live_markdown::LiveView, row_h: f32, width: f32) {
+/// `raw` are the lines that show their source.
+pub fn size(
+    ctx: &Context,
+    live: &mut crate::live_markdown::LiveView,
+    raw: &[(usize, usize)],
+    row_h: f32,
+    width: f32,
+) {
     crate::md_images::install(ctx);
     let hint = SizeHint::Scale(ctx.pixels_per_point().into());
     let mut pics = BTreeMap::new();
-    for (line, srcs) in live.blocks.images() {
+    for (line, only, srcs) in live.blocks.images() {
         let mut shown = Vec::with_capacity(srcs.len());
         let mut sizes = Vec::with_capacity(srcs.len());
         for src in srcs {
@@ -127,7 +163,7 @@ pub fn size(ctx: &Context, live: &mut crate::live_markdown::LiveView, row_h: f32
             sizes.push(size);
         }
         let (rects, rows) = place(&sizes, width, row_h);
-        let placed = srcs
+        let placed: Vec<Placed> = srcs
             .iter()
             .zip(shown)
             .zip(rects)
@@ -137,9 +173,17 @@ pub fn size(ctx: &Context, live: &mut crate::live_markdown::LiveView, row_h: f32
                 shown,
             })
             .collect();
-        pics.insert(*line, LinePics { rows, placed });
+        let ready = placed
+            .iter()
+            .all(|p: &Placed| matches!(p.shown, Shown::Picture(_)));
+        let over = *only && ready && !crate::live_markdown::is_raw(raw, *line);
+        pics.insert(*line, LinePics { rows, over, placed });
     }
-    live.image_rows = pics.iter().map(|(&l, p)| (l, p.rows)).collect();
+    // (over its line, a picture has the line's own row too)
+    live.image_rows = pics
+        .iter()
+        .map(|(&l, p)| (l, p.rows - p.over as usize))
+        .collect();
     live.pics = Arc::new(pics);
 }
 
@@ -401,6 +445,15 @@ mod tests {
         );
         assert!(images_of("[a link](x.png)").is_empty());
         assert!(images_of("plain text").is_empty());
+    }
+
+    #[test]
+    fn a_picture_alone_on_its_line() {
+        assert_eq!(images_of("![[my pic.png]] ![[Note]]"), vec!["my pic.png"]);
+        assert!(only_picture(" ![a](b.png \"t\")"));
+        assert!(only_picture("![[a.png]]"));
+        assert!(!only_picture("![a](b.png) and text"));
+        assert!(!only_picture("![a](b.png) ![a](c.png)"));
     }
 
     #[test]

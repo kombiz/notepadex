@@ -51,7 +51,7 @@ pub const CMD_LSP_TOGGLE_COLORS: i32 = 900_130;
 pub const CMD_LSP_HIERARCHY: i32 = 900_131;
 pub const CMD_LSP_LAST: i32 = 900_131;
 
-/// The Plugins > Language Server menu, in order; `0` is a separator. The
+/// The NPP Plug-Ins > Language Server menu, in order; `0` is a separator. The
 /// command palette lists the same entries as "Language Server: ...".
 pub const MENU: &[(&str, i32)] = &[
     ("Go to Definition", CMD_LSP_DEFINITION),
@@ -109,7 +109,7 @@ pub fn palette_entries() -> impl Iterator<Item = (String, i32)> {
     })
 }
 
-/// Plugins > Language Server, after the plugins Notepad++ ships with.
+/// NPP Plug-Ins > Language Server, after the plugins Notepad++ ships with.
 pub fn plugin_menu(ui: &mut egui::Ui, clicked: &mut Option<i32>) {
     ui.scroll_menu_button("Language Server", |ui| {
         for (title, id) in MENU.iter().filter(|(_, id)| listed(*id)) {
@@ -123,7 +123,25 @@ pub fn plugin_menu(ui: &mut egui::Ui, clicked: &mut Option<i32>) {
 }
 
 /// Documents above this size are not sent to servers.
-const MAX_BYTES: usize = 8 << 20;
+const MAX_BYTES: usize = 50 << 20;
+/// Of documents above this size, servers are not asked for what covers all
+/// of the text (semantic colours, inlay hints, folds...): the answers would
+/// be as large. Errors, completion, tooltips and going to definitions work.
+const MAX_WHOLE: usize = 8 << 20;
+
+/// Whether servers are asked about all of `doc` at once.
+pub(crate) fn asks_whole(doc: &Document) -> bool {
+    doc.len_bytes() <= MAX_WHOLE
+}
+
+/// The text of `doc`, put together by who needs it: the servers' thread.
+fn later(doc: &Document) -> nex_lsp::Text {
+    if doc.cr_breaks() {
+        return doc.text().into();
+    }
+    let rope = doc.rope().clone();
+    nex_lsp::Text::later(move || rope.to_string())
+}
 
 #[derive(Default)]
 pub struct Lsp {
@@ -166,6 +184,17 @@ pub fn server_running(app: &App, tab: u64) -> bool {
     })
 }
 
+/// Whether it is NotepadEX's own engine that serves tab `tab`.
+pub fn builtin_running(app: &App, tab: u64) -> bool {
+    app.lsp.native.as_ref().is_some_and(|n| {
+        matches!(
+            n.states.get(&tab),
+            Some(nex_lsp::ServerState::Running { server })
+                if server.starts_with(nex_lsp::builtin::ID)
+        )
+    })
+}
+
 pub fn is_word_char(c: char) -> bool {
     c == '$' || nex_core::is_word_char(c)
 }
@@ -188,10 +217,6 @@ pub fn language_of(app: &App, index: usize) -> &'static Language {
     let tab = &app.tabs[index];
     if let Some(l) = app.lsp.chosen.get(&tab.id) {
         return l;
-    }
-    // Preferences > Performance: a large file is not highlighted
-    if crate::prefs::large_file(app, index).is_some() {
-        return lang::normal_text();
     }
     let Some(path) = &tab.doc.path else {
         return lang::normal_text();
@@ -300,7 +325,8 @@ pub fn filter_completions<'a>(
     prefix: &str,
     items: impl Iterator<Item = (usize, &'a str, &'a str)>,
 ) -> Vec<usize> {
-    let p: Vec<char> = prefix.to_lowercase().chars().collect();
+    let prefix = prefix.to_lowercase();
+    let p: Vec<char> = prefix.chars().collect();
     let mut hits: Vec<(bool, &str, usize)> = items
         .filter_map(|(i, filter, sort)| {
             let f = filter.to_lowercase();
@@ -312,7 +338,7 @@ pub fn filter_completions<'a>(
             }
             want.peek()
                 .is_none()
-                .then(|| (!f.starts_with(&prefix.to_lowercase()), sort, i))
+                .then(|| (!f.starts_with(&prefix), sort, i))
         })
         .collect();
     hits.sort();
@@ -336,6 +362,8 @@ struct Completion {
     request: u64,
     word_start: usize,
     items: Vec<CompletionItem>,
+    /// What was typed of the word when `shown` was made of `items`.
+    shown_for: Option<String>,
     /// Indices into `items` of what is shown.
     shown: Vec<usize>,
     /// The labels extensions are making for `items`.
@@ -358,9 +386,14 @@ pub(crate) struct Native {
     /// The code lenses last shown, by tab.
     pub(crate) lenses: HashMap<u64, Vec<nex_lsp::features::CodeLens>>,
     config_path: Option<PathBuf>,
+    /// The user chose Install for This Language: a failure is told in a
+    /// dialog.
+    install_asked: bool,
     /// The language servers enabled extensions declare, as last merged
     /// into the configuration.
     extension_servers: ExtensionServers,
+    /// The folders of Folder as Workspace the servers know of.
+    folders: Vec<PathBuf>,
     synced: HashMap<u64, Synced>,
     states: HashMap<u64, ServerState>,
     progress: HashMap<String, String>,
@@ -573,7 +606,9 @@ pub(crate) fn native<'a>(app: &'a mut App, ctx: &egui::Context) -> &'a mut Nativ
             lenses: HashMap::new(),
             manager: LspManager::new(config, move || ctx.request_repaint()),
             config_path,
+            install_asked: false,
             extension_servers: servers,
+            folders: Vec::new(),
             synced: HashMap::new(),
             states: HashMap::new(),
             progress: HashMap::new(),
@@ -586,8 +621,29 @@ pub(crate) fn native<'a>(app: &'a mut App, ctx: &egui::Context) -> &'a mut Nativ
 
 fn native_command(app: &mut App, ctx: &egui::Context, id: i32, name: Option<&str>) -> bool {
     let tab = app.tab().id;
+    if matches!(id, CMD_LSP_INSTALL | CMD_LSP_RESTART | CMD_LSP_DEFINITION) {
+        let n = native(app, ctx);
+        let why = match n.states.get(&tab) {
+            None | Some(ServerState::NoServer) => {
+                Some("There is no language server for this language".to_string())
+            }
+            Some(ServerState::Running { .. }) if id == CMD_LSP_INSTALL => {
+                Some("The language server of this language is installed already".to_string())
+            }
+            Some(state) if id == CMD_LSP_DEFINITION => match state {
+                ServerState::Running { .. } => None,
+                state => describe(state, &n.progress),
+            },
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            app.notify(ctx, why);
+            return true;
+        }
+    }
     match id {
         CMD_LSP_INSTALL => {
+            native(app, ctx).install_asked = true;
             native(app, ctx).manager.send(Command::Install { doc: tab });
         }
         CMD_LSP_RESTART => {
@@ -634,8 +690,6 @@ const CONFIG_TEMPLATE: &str = r#"{
 
 fn request_completion(app: &mut App, ctx: &egui::Context, caret: usize, trigger: Option<char>) {
     let tab = app.tab().id;
-    // the server's list takes the place of the editor's own
-    app.tab().view.lsp.completion.take_if(|list| list.local);
     let doc = &app.tab().doc;
     let pos = to_lsp(doc, caret);
     let start = word_start(doc, caret);
@@ -662,6 +716,7 @@ fn request_completion(app: &mut App, ctx: &egui::Context, caret: usize, trigger:
         word_start: start,
         items,
         shown: Vec::new(),
+        shown_for: None,
         labels: None,
         styled,
         arrived: false,
@@ -692,6 +747,7 @@ fn native_frame(app: &mut App, ctx: &egui::Context) {
         n.extension_servers = servers;
     }
     sync_documents(app, ctx);
+    crate::lsp_features::take_late(app, ctx);
     let events = native(app, ctx).manager.poll();
     for e in events {
         apply_event(app, ctx, e);
@@ -710,8 +766,13 @@ fn sync_documents(app: &mut App, ctx: &egui::Context) {
             let t = &app.tabs[i];
             (
                 t.id,
-                // not a huge file: its text is not in memory
-                t.doc.path.clone().filter(|_| !t.doc.is_outside()),
+                // not a huge file: its text is not in memory, and not a
+                // diagram, unless it is shown as text
+                t.doc.path.clone().filter(|_| {
+                    !t.doc.is_outside()
+                        && !crate::umlet::shows(app, i)
+                        && !crate::diagram::shows(app, i)
+                }),
                 language_of(app, i),
                 t.doc.revision(),
                 t.doc.len_chars(),
@@ -723,6 +784,16 @@ fn sync_documents(app: &mut App, ctx: &egui::Context) {
     let python = python_envs(app);
     native(app, ctx);
     let n = app.lsp.native.as_mut().expect("started");
+    // files in an opened folder are checked with their project, others
+    // by themselves
+    if n.folders != app.panels.folders {
+        n.folders = app.panels.folders.clone();
+        n.manager.send(Command::SetFolders(n.folders.clone()));
+    }
+    let changed = app.panels.watch.take_files();
+    if !changed.is_empty() {
+        n.manager.send(Command::FilesChanged(changed));
+    }
     // closed tabs
     let open: Vec<u64> = tabs.iter().map(|t| t.0).collect();
     let gone: Vec<u64> = n
@@ -755,7 +826,7 @@ fn sync_documents(app: &mut App, ctx: &egui::Context) {
                     s.len = len;
                     n.manager.send(Command::Change {
                         doc: id,
-                        text: doc.text(),
+                        text: later(doc),
                     });
                 }
                 if s.dirty && !dirty {
@@ -781,7 +852,7 @@ fn sync_documents(app: &mut App, ctx: &egui::Context) {
                     doc: id,
                     path,
                     language,
-                    text: doc.text(),
+                    text: later(doc),
                 });
             }
         }
@@ -821,24 +892,40 @@ fn apply_event(app: &mut App, ctx: &egui::Context, e: Event) {
     match e {
         Event::Diagnostics { doc, items } => {
             let Some(i) = find(app, doc) else { return };
-            let tab = &mut app.tabs[i];
-            tab.view.lsp.squiggles = items
-                .into_iter()
-                .map(|d| Squiggle {
-                    start: from_lsp(&tab.doc, d.range.start),
-                    end: from_lsp(&tab.doc, d.range.end),
-                    severity: d.severity as u8,
-                    message: crate::lsp_features::diagnostic_tip(&d),
-                    unnecessary: d.unnecessary,
-                    deprecated: d.deprecated,
-                })
-                .collect();
+            let places = app.tabs[i].doc.places();
+            let at = move |p: Position| places.utf16_to_pos(p.line as usize, p.character as usize);
+            let count = items.len();
+            let squiggles = move || -> Vec<Squiggle> {
+                items
+                    .into_iter()
+                    .map(|d| Squiggle {
+                        start: at(d.range.start),
+                        end: at(d.range.end),
+                        severity: d.severity as u8,
+                        message: crate::lsp_features::diagnostic_tip(&d),
+                        unnecessary: d.unnecessary,
+                        deprecated: d.deprecated,
+                    })
+                    .collect()
+            };
+            // of a text that changed meanwhile the server says it again
+            crate::lsp_features::behind(
+                app,
+                ctx,
+                (doc, "diagnostics"),
+                count,
+                squiggles,
+                |v, s| {
+                    v.squiggles = s;
+                    v.squiggles_made += 1;
+                },
+            );
         }
         Event::Status { doc, state } => {
             if !matches!(state, ServerState::Running { .. }) {
                 if let Some(i) = find(app, doc) {
                     let l = &mut app.tabs[i].view.lsp;
-                    l.completion.take_if(|list| !list.local);
+                    l.completion = None;
                     l.virtual_text.clear();
                     l.highlights.clear();
                     l.semantic = None;
@@ -846,12 +933,9 @@ fn apply_event(app: &mut App, ctx: &egui::Context, e: Event) {
                     l.linked = None;
                     l.colors.clear();
                 }
+                crate::lsp_features::drop_late(app, ctx, doc);
             }
-            let n = native(app, ctx);
-            if !matches!(state, ServerState::Running { .. }) {
-                n.completion.take_if(|c| c.tab == doc);
-            }
-            n.states.insert(doc, state);
+            native(app, ctx).states.insert(doc, state);
         }
         Event::Progress { server, message } => {
             let n = native(app, ctx);
@@ -872,16 +956,26 @@ fn apply_event(app: &mut App, ctx: &egui::Context, e: Event) {
         } => crate::lsp_features::question(app, ctx, question, server, text, choices),
         Event::Message { server, text } => app.notify(ctx, format!("{server}: {text}")),
         Event::Installed { server, result } => match result {
-            Ok(()) => app.notify(ctx, format!("{server} installed")),
-            Err(e) => app.dialogs.message(
+            Ok(()) => {
+                native(app, ctx).install_asked = false;
+                app.notify(ctx, format!("{server} installed"));
+            }
+            Err(e) if std::mem::take(&mut native(app, ctx).install_asked) => app.dialogs.message(
                 "Language server",
                 format!("{server} could not be installed.\n{e}"),
             ),
+            // the first file of a language fetches its server by itself: a
+            // dialog for that would take the click or the key that the user
+            // is about to give to something else
+            Err(e) => {
+                let e = e.lines().last().unwrap_or_default();
+                app.notify(ctx, format!("{server} could not be installed: {e}"));
+            }
         },
         Event::Completion {
             doc,
             request,
-            items,
+            mut items,
             incomplete,
         } => {
             let wanted = |n: &Native| {
@@ -892,12 +986,18 @@ fn apply_event(app: &mut App, ctx: &egui::Context, e: Event) {
             if !wanted(native(app, ctx)) {
                 return;
             }
+            // it knows fewer functions than the language's list
+            if builtin_running(app, doc) && app.tab().id == doc {
+                let start = native(app, ctx).completion.as_ref().map(|c| c.word_start);
+                crate::autocomplete::add_functions(app, start.unwrap_or(0), &mut items);
+            }
             let labels = find(app, doc)
                 .and_then(|i| crate::ext_labels::for_completions(app, i, &items, ctx));
             if let Some(c) = native(app, ctx).completion.as_mut() {
                 c.labels = labels;
                 c.styled = Vec::new();
                 c.items = items;
+                c.shown_for = None;
                 c.arrived = true;
                 c.incomplete = incomplete;
                 c.resolved.clear();
@@ -1079,13 +1179,14 @@ fn refresh_completion(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let tab = &mut app.tabs[index];
-    // crate::autocomplete looks after its own list
-    if tab.view.lsp.completion.as_ref().is_some_and(|c| c.local) {
-        n.completion = None;
-        return;
-    }
+    // NotepadEX's own list (crate::autocomplete) is not a server's to close
+    let clear = |view: &mut crate::lsp_ui::LspView| {
+        if view.completion.as_ref().is_some_and(|c| !c.local) {
+            view.completion = None;
+        }
+    };
     let Some(c) = n.completion.as_mut() else {
-        tab.view.lsp.completion = None;
+        clear(&mut tab.view.lsp);
         return;
     };
     let caret = tab.doc.sel.caret;
@@ -1095,7 +1196,7 @@ fn refresh_completion(app: &mut App, ctx: &egui::Context) {
         || !tab.doc.sel.is_empty()
     {
         n.completion = None;
-        tab.view.lsp.completion = None;
+        clear(&mut tab.view.lsp);
         return;
     }
     let prefix = tab.doc.slice(c.word_start, caret);
@@ -1104,14 +1205,18 @@ fn refresh_completion(app: &mut App, ctx: &egui::Context) {
         tab.view.lsp.completion = None;
         return;
     }
-    c.shown = filter_completions(
-        &prefix,
-        c.items
-            .iter()
-            .enumerate()
-            .map(|(i, it)| (i, it.filter_text.as_str(), it.sort_text.as_str())),
-    );
-    c.shown.truncate(500);
+    // thousands of entries: only looked through when something changed
+    if c.shown_for.as_ref() != Some(&prefix) {
+        c.shown = filter_completions(
+            &prefix,
+            c.items
+                .iter()
+                .enumerate()
+                .map(|(i, it)| (i, it.filter_text.as_str(), it.sort_text.as_str())),
+        );
+        c.shown.truncate(500);
+        c.shown_for = Some(prefix);
+    }
     if c.shown.is_empty() {
         // nothing fits: it does not come back when letters are deleted
         if c.arrived {

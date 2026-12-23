@@ -349,6 +349,19 @@ pub const CASES: &[Case] = &[
         "a\nb",
         Text("a\rb"),
     ),
+    case("Edit > Markdown > Bold", "a «bc» d", Text("a **«bc»** d")),
+    case(
+        "Edit > Markdown > Clear Formatting",
+        "«a **b** `c`»",
+        Text("«a b c»"),
+    ),
+    case("Edit > Markdown > Paragraph", "## ti»tle", Text("ti»tle")),
+    case(
+        "Edit > Markdown > Promote Heading",
+        "## ti»tle",
+        Text("# ti»tle"),
+    ),
+    case("Edit > Markdown > Task List", "on»e", Text("- [ ] on»e")),
     case(
         "Edit > On Selection > Redact Selection █ (Shift: ●)",
         "a «bc» d",
@@ -454,46 +467,46 @@ pub const CASES: &[Case] = &[
         &["IDM_SEARCH_MARKALLEXT1"],
         "Search > Copy Styled Text > 1st Style",
         "x «ab» ab",
-        Clipboard("ab\r\nab"),
+        Clipboard("ab\nab"),
     ),
     then(
         &["IDM_SEARCH_MARKALLEXT2"],
         "Search > Copy Styled Text > 2nd Style",
         "x «ab» ab",
-        Clipboard("ab\r\nab"),
+        Clipboard("ab\nab"),
     ),
     then(
         &["IDM_SEARCH_MARKALLEXT3"],
         "Search > Copy Styled Text > 3rd Style",
         "x «ab» ab",
-        Clipboard("ab\r\nab"),
+        Clipboard("ab\nab"),
     ),
     then(
         &["IDM_SEARCH_MARKALLEXT4"],
         "Search > Copy Styled Text > 4th Style",
         "x «ab» ab",
-        Clipboard("ab\r\nab"),
+        Clipboard("ab\nab"),
     ),
     then(
         &["IDM_SEARCH_MARKALLEXT5"],
         "Search > Copy Styled Text > 5th Style",
         "x «ab» ab",
-        Clipboard("ab\r\nab"),
+        Clipboard("ab\nab"),
     ),
     then(
         &["IDM_SEARCH_MARKALLEXT5"],
         "Search > Copy Styled Text > All Styles",
         "x «ab» ab",
-        Clipboard("ab\r\nab"),
+        Clipboard("ab\nab"),
     ),
     then(
-        &["IDM_SEARCH_MARKALLEXT1", "IDM_EDIT_LINE_DOWN"],
+        &["IDM_SEARCH_MARKALLEXT1"],
         "Search > Jump Up > 1st Style",
-        "x\n«ab»\ny",
-        Seen,
+        "ab\ny\n«ab»",
+        Text("«ab»\ny\nab"),
     ),
     then(
-        &["IDM_SEARCH_MARKALLEXT1", "IDM_VIEW_TAB_START"],
+        &["IDM_SEARCH_MARKALLEXT1"],
         "Search > Jump Down > 1st Style",
         "«ab»\ny\nab",
         Text("ab\ny\n«ab»"),
@@ -637,39 +650,43 @@ pub const CASES: &[Case] = &[
     then(&["IDM_VIEW_FOLD_1"], "View > Unfold Level > 1", CPP, Seen),
     then(&["IDM_VIEW_FOLD_2"], "View > Unfold Level > 2", CPP, Seen),
     // ----- Plugins
-    case("Plugins > Converter > HEX -> ASCII", "«4869»", Text("Hi")),
     case(
-        "Plugins > MIME Tools > Base64 Encode with padding",
+        "NPP Plug-Ins > Converter > HEX -> ASCII",
+        "«4869»",
+        Text("Hi"),
+    ),
+    case(
+        "NPP Plug-Ins > MIME Tools > Base64 Encode with padding",
         "«Hello»",
         Text("SGVsbG8="),
     ),
     case(
-        "Plugins > MIME Tools > Base64 Decode",
+        "NPP Plug-Ins > MIME Tools > Base64 Decode",
         "«SGVsbG8=»",
         Text("Hello"),
     ),
     case(
-        "Plugins > MIME Tools > Base64 Decode strict",
+        "NPP Plug-Ins > MIME Tools > Base64 Decode strict",
         "«SGVsbG8=»",
         Text("Hello"),
     ),
     case(
-        "Plugins > MIME Tools > URL Encode",
+        "NPP Plug-Ins > MIME Tools > URL Encode",
         "«a b&c»",
         Text("a%20b&c"),
     ),
     case(
-        "Plugins > MIME Tools > URL Decode",
+        "NPP Plug-Ins > MIME Tools > URL Decode",
         "«a%20b%26c»",
         Text("a b&c"),
     ),
     case(
-        "Plugins > MIME Tools > Quoted-printable Encode",
+        "NPP Plug-Ins > MIME Tools > Quoted-printable Encode",
         "«a=b»",
         Text("a=3Db"),
     ),
     case(
-        "Plugins > MIME Tools > Quoted-printable Decode",
+        "NPP Plug-Ins > MIME Tools > Quoted-printable Decode",
         "«a=3Db»",
         Text("a=b"),
     ),
@@ -678,6 +695,14 @@ pub const CASES: &[Case] = &[
 /// Entries that rightly change nothing with the sample files, and why.
 /// "*" at the end stands for any entry of that menu.
 pub const NOTHING_TO_SEE: &[(&str, &str)] = &[
+    (
+        "NPP Plug-Ins > DSpellCheck > Spell Check Document Automatically",
+        "no dictionary here",
+    ),
+    (
+        "Run > Tests > Show Coverage in Margin",
+        "no tests ran with coverage",
+    ),
     ("Encoding > UTF-8", "it is UTF-8 already"),
     ("Encoding > Convert to UTF-8", "it is UTF-8 already"),
     (
@@ -685,11 +710,11 @@ pub const NOTHING_TO_SEE: &[(&str, &str)] = &[
         "a text file has no language",
     ),
     (
-        "Extensions > Theme > Default (Catppuccin Latte / Catppuccin Frappé)",
+        "Zed Extensions > Theme > Default (Catppuccin Latte / Catppuccin Frappé)",
         "chosen already",
     ),
     (
-        "Extensions > Icon Theme > None (document state icons)",
+        "Zed Extensions > Icon Theme > None (document state icons)",
         "chosen already",
     ),
     ("View > Word Wrap Column > Window Width", "chosen already"),
@@ -700,6 +725,11 @@ pub const NOTHING_TO_SEE: &[(&str, &str)] = &[
     (
         "View > Unfold Level > *",
         "no blocks that deep in a text file",
+    ),
+    ("View > Tab > 2nd Tab", "that tab is in front already"),
+    (
+        "Window > 2: sample.txt*",
+        "that document is in front already",
     ),
     ("Window > Sort By > *", "may be in that order already"),
     (
@@ -716,11 +746,11 @@ pub const NOTHING_TO_SEE: &[(&str, &str)] = &[
         "nothing is marked",
     ),
     (
-        "Plugins > DSpellCheck > Change Current Language > *",
+        "NPP Plug-Ins > DSpellCheck > Change Current Language > *",
         "the language in use",
     ),
     (
-        "Plugins > HEX-Editor > Clear Compare Result",
+        "NPP Plug-Ins > HEX-Editor > Clear Compare Result",
         "nothing was compared",
     ),
 ];

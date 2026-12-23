@@ -88,6 +88,19 @@ pub fn title(id: i32) -> Option<&'static str> {
         .map(|(_, t)| *t)
 }
 
+/// Command palette entries, under the names of the menu:
+/// "NPP Plug-Ins: DSpellCheck: Next Misspelling". HEX-Editor has its own
+/// ([`crate::hex_view::palette_entries`]).
+pub fn palette_entries() -> impl Iterator<Item = (String, i32)> {
+    let menus = MENUS.iter().filter(|(m, _)| *m != crate::hex_view::TITLE);
+    menus.flat_map(|(menu, entries)| {
+        entries
+            .iter()
+            .filter(|(id, _)| *id != 0)
+            .map(move |(id, title)| (format!("NPP Plug-Ins: {menu}: {title}"), *id))
+    })
+}
+
 /// The submenus, at the end of the Plugins menu.
 pub fn menu(
     ui: &mut egui::Ui,
@@ -313,7 +326,8 @@ pub fn coloured_lines(app: &mut App) -> Vec<Vec<Piece>> {
         app.udl.lines(tab.id, name, &tab.doc, 0, n)
     } else {
         app.syntax.wait(language, &tab.doc);
-        app.syntax.lines(tab.id, language, &tab.doc, theme, 0, n)
+        app.syntax
+            .lines(tab.id, language, &tab.doc, theme, 0, n, &|_| 0..usize::MAX)
     };
     (0..n)
         .map(|l| {

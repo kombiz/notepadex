@@ -26,6 +26,9 @@ pub mod position;
 pub mod process;
 pub mod python;
 mod rpc;
+// the web app's documents are in no folder
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod scope;
 pub mod servers;
 // a browser reaches neither WSL nor remote servers
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -37,7 +40,7 @@ pub use config::Config;
 pub use features::{Answer, HierarchyItem, Query, Triggers, Way, WorkspaceEdit};
 pub use manager::{
     Command, CompletionItem, Diagnostic, DocId, Event, Exit, Location, LspManager, Position, Range,
-    ServerState, Severity, TextEdit,
+    ServerState, Severity, Text, TextEdit,
 };
 pub use servers::{ServerSpec, SERVERS};
 pub use uri::{path_from_uri, path_to_uri};

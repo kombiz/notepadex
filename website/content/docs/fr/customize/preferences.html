@@ -8,7 +8,7 @@ description: La fenêtre Préférences : toutes les pages de Notepad++ plus Titl
 
 <h2 id="find">Trouver un paramètre</h2>
 <ul>
-<li>Tapez dans <b>Search settings</b> en haut à gauche. La liste ne garde que les pages ayant un paramètre dont le libellé contient votre texte.</li>
+<li>Tapez dans <b>Search settings</b> (<kbd>Ctrl+F</kbd>) en haut à gauche. La liste ne garde que les pages ayant un paramètre dont le libellé contient votre texte.</li>
 <li>Ou appuyez sur <kbd>Ctrl+Shift+P</kbd> et tapez <code>&gt;pref</code> suivi d’un mot, par exemple <code>&gt;pref blink</code>. Chaque contrôle de chaque page figure dans la palette de commandes sous la forme <b>Preferences: Page: setting</b>.</li>
 </ul>
 <figure><img src="/docs-img/palette-settings.webp" alt="La palette de commandes listant les paramètres correspondant à pref blink, comme Preferences: Editing 1: Caret Settings: Blink rate"><figcaption>Les paramètres dans la palette de commandes.</figcaption></figure>
@@ -49,6 +49,10 @@ description: La fenêtre Préférences : toutes les pages de Notepad++ plus Titl
 </table>
 <p>La plupart des paramètres prennent effet dès que vous les modifiez.</p>
 <figure><img src="/docs-img/prefs-editing-1.webp" alt="La page Zones d’édition 1 des Préférences avec l’indicateur de ligne actuelle, les réglages du curseur, le retour à la ligne et les options de l’éditeur"><figcaption>Préférences &gt; Zones d’édition 1.</figcaption></figure>
+
+<h2 id="animations">Désactiver les animations</h2>
+<p>Cochez <b>Disable all animations</b> sur la page <b>Divers</b> et plus rien ne bouge tout seul dans NotepadEX : la molette fait défiler le texte immédiatement, les menus et les boîtes de dialogue apparaissent et disparaissent sans fondu, le curseur ne clignote pas (quel que soit <b>Blink rate</b>) et l'attente est signalée par trois points fixes au lieu d'un anneau qui tourne.</p>
+<p>Sous Windows, cela désactive aussi les effets du système à l'ouverture, à la fermeture, à la réduction et à l'agrandissement des fenêtres de NotepadEX et des boîtes de dialogue d'ouverture et d'enregistrement. Sous macOS et Linux, ils dépendent des réglages du système.</p>
 
 <h2 id="settings-folder">Où sont conservés les paramètres</h2>
 <p>Les paramètres sont conservés dans les fichiers de Notepad++ (<code>config.xml</code>, <code>shortcuts.xml</code>, <code>stylers.xml</code> et les autres), dans le dossier des paramètres :</p>

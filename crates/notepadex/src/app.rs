@@ -85,16 +85,13 @@ struct TabDrag {
 /// leaves for another window.
 const TAB_DETACH_DISTANCE: f32 = 30.0;
 
-enum ToolItem {
-    Separator,
-    Button {
-        command: i32,
-        /// Its name (`IDM_...`), its Fluent icon and disabled icon.
-        source: (&'static str, &'static str, &'static str),
-        tip: String,
-        /// Enabled and disabled, for light mode and for dark mode.
-        icons: [TextureHandle; 4],
-    },
+/// Over the tab bar `bar`, or so near that a tab dropped there stays in it.
+fn near_tab_bar(tb: &crate::window_prefs::TabBar, bar: Rect, p: egui::Pos2) -> bool {
+    if tb.vertical {
+        bar.expand(TAB_DETACH_DISTANCE).contains(p)
+    } else {
+        bar.expand2(vec2(0.0, TAB_DETACH_DISTANCE)).contains(p)
+    }
 }
 
 /// The physical pixel size of a logical `size`-point icon at the current DPI.
@@ -160,6 +157,21 @@ fn toolbar_icons(
         one(path(icon, true), true, true),
         one(path(disabled, true), true, false),
     ]
+}
+
+/// The icons of Notepad++'s toolbar, by command.
+fn all_toolbar_icons(
+    ctx: &egui::Context,
+    style: &crate::window_prefs::Toolbar,
+    px: u32,
+) -> HashMap<i32, crate::toolbar::Icons> {
+    let buttons = tables::TOOLBAR.iter();
+    buttons
+        .filter_map(|source| {
+            let id = resources::command_id(source.0)?;
+            Some((id, toolbar_icons(ctx, *source, style, px)))
+        })
+        .collect()
 }
 
 /// A toolbar bitmap of "Standard icons", its background (the colour of
@@ -233,7 +245,8 @@ pub struct App {
     pub database: crate::database::Database,
     next_tab_id: u64,
     pub settings: EditorSettings,
-    toolbar: Vec<ToolItem>,
+    /// The toolbar and what is on it (crate::toolbar).
+    pub bar: crate::toolbar::Bar,
     /// Preferences > Toolbar as the toolbar icons were last made.
     toolbar_style: crate::window_prefs::Toolbar,
     /// Physical pixel size at which the toolbar icons were last rasterized.
@@ -278,7 +291,7 @@ pub struct App {
     pub images: crate::image_view::Images,
     /// Text from pictures (crate::ocr).
     pub ocr: crate::ocr::Ocr,
-    /// Plugins > HEX-Editor (crate::hex_view).
+    /// NPP Plug-Ins > HEX-Editor (crate::hex_view).
     pub hex: crate::hex_view::Hex,
     /// Files too large to load, shown from the disk (crate::huge_view).
     pub huge: crate::huge_view::Huge,
@@ -286,6 +299,12 @@ pub struct App {
     pub logs: crate::log_viewer::Logs,
     /// Canvas boards, `.canvas` files (crate::canvas).
     pub canvas: crate::canvas::Boards,
+    /// UMLet diagrams, `.uxf` files (crate::umlet).
+    pub umlet: crate::umlet::Boards,
+    /// Excalidraw drawings and draw.io diagrams (crate::diagram).
+    pub diagram: crate::diagram::Boards,
+    /// ? > Help Book (crate::help).
+    pub help: crate::help::Help,
     /// View > To-Do (crate::todo).
     pub todo: crate::todo::Todo,
     /// Kanban boards, Markdown files shown as columns (crate::kanban).
@@ -303,6 +322,8 @@ pub struct App {
     pub cmdline: crate::cmdline::State,
     /// Search > Search by Meaning (crate::semantic).
     pub semantic: crate::semantic::Semantic,
+    /// Replace in Files: its window and what can be undone.
+    pub replace_files: crate::replace_files::ReplaceFiles,
     /// Search > Structural Search and Replace (crate::structural).
     pub structural: crate::structural::Structural,
     /// Edit > Format Document (crate::formatters).
@@ -313,7 +334,7 @@ pub struct App {
     pub tests: crate::test_explorer::TestExplorer,
     /// Run > Run Cell or Selection: kernels and outputs (crate::repl).
     pub repl: crate::repl::Repl,
-    /// Plugins > Lua Scripts (crate::scripts).
+    /// NPP Plug-Ins > Lua Scripts (crate::scripts).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub scripts: crate::scripts::Scripts,
     /// Run > HTTP Client: requests of .http files (crate::http_client).
@@ -332,8 +353,7 @@ pub struct App {
     /// File > Dev Containers (crate::devcontainer; desktop only).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub devcontainers: crate::devcontainer::DevContainers,
-    /// File > Collaborate (crate::collab; desktop only).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// File > Collaborate (crate::collab).
     pub collab: crate::collab::Collab,
     /// View > Breadcrumbs (crate::breadcrumbs).
     pub breadcrumbs: crate::breadcrumbs::Breadcrumbs,
@@ -355,7 +375,7 @@ pub struct App {
     /// Search options of the last Edit > Multi-select command (Skip
     /// Current & Go to Next Multi-select uses them again).
     pub multi_select: nex_core::SearchOptions,
-    editor_menu: Vec<crate::context_menu::Entry>,
+    pub(crate) editor_menu: Vec<crate::context_menu::Entry>,
     tab_menu: Vec<crate::context_menu::Entry>,
     /// NotepadEX mark shown in the title bar.
     pub theme: Theme,
@@ -374,8 +394,8 @@ pub struct App {
     pub pending_commands: Vec<i32>,
     /// The icon in the system tray (Preferences > MISC., `-systemtray`).
     pub tray: crate::tray::Tray,
-    /// When View > Monitoring next looks at the files.
-    monitor_next: f64,
+    /// View > Monitoring: the documents that follow their file.
+    pub monitor: crate::monitor::Monitor,
     screenshot: Option<(PathBuf, u32)>,
     /// Which documents are being typed in.
     pub pace: crate::pace::Pace,
@@ -409,7 +429,7 @@ pub struct App {
     pub syntax: crate::syntax::Syntax,
     tab_drag: Option<TabDrag>,
     /// The tabs as drawn in the last frame, in window coordinates.
-    tab_rects: Vec<Rect>,
+    pub tab_rects: Vec<Rect>,
     tab_bar_rect: Rect,
     /// Paste Special > Paste HTML (true) / RTF (false) Content waiting for
     /// the clipboard.
@@ -425,7 +445,7 @@ pub struct App {
     pub udl: crate::udl::Udls,
     pub views: crate::views::Views,
     pub conversion_panel: crate::bundled_plugins::ConversionPanel,
-    /// Plugins > DSpellCheck.
+    /// NPP Plug-Ins > DSpellCheck.
     pub spell: crate::spell::State,
     pub find_results: crate::find_ops::Results,
     pub autocomplete: crate::autocomplete::AutoComplete,
@@ -665,68 +685,6 @@ pub fn file_stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)
     Some((meta.modified?, meta.len))
 }
 
-impl App {
-    /// View > Monitoring (tail -f): reloads monitored documents whose file
-    /// changed and shows their end. Checked twice a second.
-    fn poll_monitoring(&mut self, ctx: &egui::Context) {
-        if !self.tabs.iter().any(|t| t.view.monitoring) {
-            return;
-        }
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        let now = ctx.input(|i| i.time);
-        if now < self.monitor_next {
-            return;
-        }
-        self.monitor_next = now + 0.5;
-        // a huge file: its new end is read, not all of it
-        for i in 0..self.tabs.len() {
-            if !self.tabs[i].view.monitoring
-                || !self.tabs[i].doc.is_outside()
-                || self.logs.is_on(self.tabs[i].id)
-            {
-                continue;
-            }
-            let stamp = self.tabs[i].doc.path.as_deref().and_then(file_stamp);
-            if stamp.is_some() && stamp != self.tabs[i].view.monitor_stamp {
-                self.tabs[i].view.monitor_stamp = stamp;
-                crate::huge_view::follow(self, i);
-                // read already, should monitoring be turned off
-                if let Some(path) = self.tabs[i].doc.path.clone() {
-                    self.watch.synced(self.tabs[i].id, path);
-                }
-            }
-        }
-        let logs = &self.logs;
-        for tab in self
-            .tabs
-            .iter_mut()
-            .filter(|t| t.view.monitoring && !t.doc.is_outside() && !t.doc.is_dirty())
-        {
-            // the log viewer follows the file itself
-            if logs.is_on(tab.id) {
-                continue;
-            }
-            let Some(path) = tab.doc.path.clone() else {
-                continue;
-            };
-            let stamp = file_stamp(&path);
-            if stamp.is_none() || stamp == tab.view.monitor_stamp {
-                continue;
-            }
-            tab.view.monitor_stamp = stamp;
-            self.watch.synced(tab.id, path.clone());
-            if let Ok(fresh) = Document::load(&path) {
-                if tab.doc.set_text(&fresh.text()) {
-                    tab.doc.mark_clean();
-                    let end = tab.doc.len_chars();
-                    tab.doc.set_caret(end, false);
-                    tab.view.reveal_caret = true;
-                }
-            }
-        }
-    }
-}
-
 /// Palette entries beyond the main menu: both context menus, the tray
 /// icon's menu, and every Preferences page and control.
 pub fn palette_extras() -> Vec<crate::palette::Entry> {
@@ -746,6 +704,12 @@ pub fn palette_extras() -> Vec<crate::palette::Entry> {
             action: Action::Command(id),
         });
     }
+    for (label, id) in crate::toolbar::palette_entries() {
+        out.push(Entry {
+            label,
+            action: Action::Command(id),
+        });
+    }
     // Zed's tasks: in the web app too
     for (label, id) in crate::tasks::palette_entries() {
         out.push(Entry {
@@ -759,13 +723,35 @@ pub fn palette_extras() -> Vec<crate::palette::Entry> {
             action: Action::Command(id),
         });
     }
+    for (label, id) in [
+        ("NPP Plug-Ins: Plugins Admin...", cmd::IDM_SETTING_PLUGINADM),
+        (
+            "Macro: Modify Shortcut/Delete Macro...",
+            cmd::IDM_SETTING_SHORTCUT_MAPPER_MACRO,
+        ),
+        (
+            "Run: Modify Shortcut/Delete Command...",
+            cmd::IDM_SETTING_SHORTCUT_MAPPER_RUN,
+        ),
+    ] {
+        out.push(Entry {
+            label: label.to_string(),
+            action: Action::Command(id),
+        });
+    }
     out.push(Entry {
-        label: format!("Plugins: {}", crate::nexplugins::MANAGER_TITLE),
+        label: format!("NPP Plug-Ins: {}", crate::nexplugins::MANAGER_TITLE),
         action: Action::Command(crate::nexplugins::CMD_MANAGER),
     });
+    for (label, id) in crate::bundled_plugins::palette_entries() {
+        out.push(Entry {
+            label,
+            action: Action::Command(id),
+        });
+    }
     for (id, title) in crate::extensions::titles() {
         out.push(Entry {
-            label: format!("Extensions: {title}"),
+            label: format!("{}: {title}", crate::extensions::MENU_TITLE),
             action: Action::Command(id),
         });
     }
@@ -782,10 +768,12 @@ pub fn palette_extras() -> Vec<crate::palette::Entry> {
             action: Action::Command(id),
         });
     }
-    out.push(Entry {
-        label: format!("View: {}", crate::live_markdown::TITLE),
-        action: Action::Command(crate::live_markdown::CMD_LIVE_MARKDOWN),
-    });
+    for (label, id) in crate::live_markdown::palette_entries() {
+        out.push(Entry {
+            label,
+            action: Action::Command(id),
+        });
+    }
     out.push(Entry {
         label: format!("View: {}", crate::csv_view::TITLE),
         action: Action::Command(crate::csv_view::CMD_TABLE_VIEW),
@@ -796,7 +784,10 @@ pub fn palette_extras() -> Vec<crate::palette::Entry> {
             action: Action::Command(id),
         });
     }
-    for (label, id) in crate::md_table::palette_entries() {
+    for (label, id) in crate::md_format::palette_entries()
+        .into_iter()
+        .chain(crate::md_table::palette_entries())
+    {
         out.push(Entry {
             label,
             action: Action::Command(id),
@@ -808,7 +799,16 @@ pub fn palette_extras() -> Vec<crate::palette::Entry> {
             action: Action::Command(id),
         });
     }
-    for (label, id) in crate::canvas::palette_entries() {
+    for (label, id) in crate::canvas::palette_entries()
+        .chain(crate::umlet::palette_entries())
+        .chain(crate::diagram::palette_entries())
+    {
+        out.push(Entry {
+            label,
+            action: Action::Command(id),
+        });
+    }
+    for (label, id) in crate::help::palette_entries() {
         out.push(Entry {
             label,
             action: Action::Command(id),
@@ -857,14 +857,13 @@ pub fn palette_extras() -> Vec<crate::palette::Entry> {
             action: Action::Command(id),
         });
     }
+    for (label, id) in crate::collab::palette_entries() {
+        out.push(Entry {
+            label,
+            action: Action::Command(id),
+        });
+    }
     if !crate::platform::IS_WEB {
-        #[cfg(not(target_arch = "wasm32"))]
-        for (label, id) in crate::collab::palette_entries() {
-            out.push(Entry {
-                label,
-                action: Action::Command(id),
-            });
-        }
         for (label, id) in crate::crash::palette_entries() {
             out.push(Entry {
                 label,
@@ -903,6 +902,7 @@ pub fn palette_extras() -> Vec<crate::palette::Entry> {
         }
     }
     for (label, id) in crate::structural::palette_entries()
+        .chain(crate::replace_files::palette_entries())
         .chain(crate::http_client::palette_entries())
         .chain(crate::semantic::palette_entries())
     {
@@ -1066,7 +1066,7 @@ fn is_plugins_menu(item: &MenuItem) -> bool {
 /// How the menu bar, toolbar and status bar of the web app scroll sideways
 /// when they do not fit: a finger (or the mouse) dragged along the bar, or
 /// the wheel. The scroll bars stay hidden.
-fn bar_scroll_source() -> egui::scroll_area::ScrollSource {
+pub fn bar_scroll_source() -> egui::scroll_area::ScrollSource {
     egui::scroll_area::ScrollSource {
         scroll_bar: false,
         drag: egui::scroll_area::DragScroll::Always,
@@ -1078,8 +1078,11 @@ fn collect_titles(items: &[MenuItem], out: &mut HashMap<i32, String>) {
     for item in items {
         match item {
             MenuItem::Item { text, id, .. } => {
-                out.entry(*id)
-                    .or_insert_with(|| strip_mnemonic(text).trim_end_matches("...").to_string());
+                out.entry(*id).or_insert_with(|| {
+                    strip_mnemonic(crate::native_lang::english_name(text))
+                        .trim_end_matches("...")
+                        .to_string()
+                });
             }
             MenuItem::Popup { items, .. } => collect_titles(items, out),
             MenuItem::Separator => {}
@@ -1090,6 +1093,8 @@ fn collect_titles(items: &[MenuItem], out: &mut HashMap<i32, String>) {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: crate::platform::Launch) -> Self {
         let ctx = &cc.egui_ctx;
+        ctx.add_plugin(crate::a11y::FieldNames);
+        ctx.add_plugin(crate::motion::Wheel);
         // Ctrl+Plus/Minus zoom the editor's text (View > Zoom), not the
         // whole window as egui would
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -1123,25 +1128,12 @@ impl App {
         });
 
         crate::startup::mark("theme");
-        let mut toolbar = Vec::new();
         let toolbar_style = crate::window_prefs::Toolbar::read(
             dialogs.preference_page(crate::window_prefs::TOOLBAR),
         );
         let toolbar_icon_px = icon_pixel_size(ctx, toolbar_style.set.size());
-        for (command, icon, disabled) in tables::TOOLBAR {
-            if command.is_empty() {
-                toolbar.push(ToolItem::Separator);
-                continue;
-            }
-            // Notepad++ has a second icon set for dark mode
-            let source = (*command, *icon, *disabled);
-            toolbar.push(ToolItem::Button {
-                command: resources::command_id(command).unwrap_or(0),
-                source,
-                tip: String::new(),
-                icons: toolbar_icons(ctx, source, &toolbar_style, toolbar_icon_px),
-            });
-        }
+        let mut bar = crate::toolbar::Bar::default();
+        bar.icons = all_toolbar_icons(ctx, &toolbar_style, toolbar_icon_px);
         // the document state icons of the tabs
         let tab_icon_px = icon_pixel_size(ctx, 16);
         let tab_icons = load_tab_icons(ctx, tab_icon_px);
@@ -1235,15 +1227,6 @@ impl App {
         for (id, title) in crate::extensions::titles() {
             command_titles.insert(id, title.to_string());
         }
-        for item in &mut toolbar {
-            if let ToolItem::Button { command, tip, .. } = item {
-                let mut t = command_titles.get(command).cloned().unwrap_or_default();
-                if let Some(s) = shortcut_text.get(command) {
-                    t = format!("{t} ({s})");
-                }
-                *tip = t;
-            }
-        }
 
         crate::startup::mark("command titles");
         let palette =
@@ -1289,7 +1272,7 @@ impl App {
                 minimap: true,
                 scroll_marks: true,
             },
-            toolbar,
+            bar,
             toolbar_style,
             toolbar_icon_px,
             tab_icons,
@@ -1324,6 +1307,9 @@ impl App {
             huge: Default::default(),
             logs: Default::default(),
             canvas: Default::default(),
+            umlet: Default::default(),
+            diagram: Default::default(),
+            help: Default::default(),
             todo: Default::default(),
             kanban: Default::default(),
             pdfs: Default::default(),
@@ -1337,6 +1323,7 @@ impl App {
             sftp: Default::default(),
             devcontainers: Default::default(),
             semantic: Default::default(),
+            replace_files: Default::default(),
             structural: Default::default(),
             formatters: Default::default(),
             cmdline: Default::default(),
@@ -1359,7 +1346,7 @@ impl App {
             title: String::new(),
             pending_commands: Vec::new(),
             tray: crate::tray::Tray::default(),
-            monitor_next: 0.0,
+            monitor: Default::default(),
             watch: Default::default(),
             editorconfig: Default::default(),
             switcher: Default::default(),
@@ -1444,6 +1431,11 @@ impl App {
         let workspace = launch.folders_as_workspace;
         #[cfg(target_arch = "wasm32")]
         let workspace = false;
+        // a folder in a new window leaves the folders of the others alone
+        #[cfg(not(target_arch = "wasm32"))]
+        if launch.new_window && launch.files.iter().any(|f| nex_core::fs::is_dir(f)) {
+            crate::session::keep_own_folders(&mut app);
+        }
         crate::cmdline::startup(&mut app, ctx, &launch.cmdline, &launch.files, workspace);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((old, new)) = &launch.diff {
@@ -1661,7 +1653,8 @@ impl App {
     }
 
     /// Opens `path` and does `then` with the document in front. The web app
-    /// reads files in the background, so there it can happen a little later.
+    /// reads files in the background, and a file of a server has to come
+    /// first, so there it can happen a little later.
     pub fn open_path_then(
         &mut self,
         path: &std::path::Path,
@@ -1671,6 +1664,11 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         if crate::platform::is_waiting(path) {
             crate::platform::web_fs::after(path, then);
+            return;
+        }
+        // a file of a server is still on its way
+        if let Some(waiting) = self.sftp.opening.get_mut(path) {
+            waiting.push(Box::new(then));
             return;
         }
         then(self);
@@ -1699,6 +1697,7 @@ impl App {
             && !self.tabs[0].doc.is_dirty()
             && self.tabs[0].doc.len_chars() == 0
             && !crate::folder_compare::shows(self, 0)
+            && !crate::help::shows(self, 0)
         {
             self.tabs.clear();
         }
@@ -1777,18 +1776,65 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
-    /// Where in the tab bar a tab dropped at a point of the screen goes;
-    /// None when the point is not over the tab bar.
+    /// Where a tab of another window goes when it is dropped at `p` (in this
+    /// window's coordinates), and what shows it meanwhile. None: beside the
+    /// active tab's view, at the end.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub fn tab_drop_index(&self, ctx: &egui::Context, screen: egui::Pos2) -> Option<usize> {
-        let origin = ctx.input(|i| {
-            let v = i.viewport();
-            v.inner_rect.or(v.outer_rect)
-        })?;
-        let local = (screen - origin.min).to_pos2();
-        let bar = self.tab_bar_rect.expand2(vec2(0.0, TAB_DETACH_DISTANCE));
-        bar.contains(local)
-            .then(|| crate::multiwindow::insert_index(&self.tab_rects, local.x))
+    pub fn arrival(&self, p: egui::Pos2) -> Option<(crate::multiwindow::Arrival, Rect)> {
+        use crate::multiwindow::Arrival;
+        let tb = crate::window_prefs::TabBar::read(
+            self.dialogs.preference_page(crate::window_prefs::TAB_BAR),
+        );
+        let bar = self.tab_bar_rect;
+        if bar.is_positive() && near_tab_bar(&tb, bar, p) {
+            let rects = &self.tab_rects;
+            let index = crate::multiwindow::insert_index(&tb, bar, rects, None, p);
+            // a line between the two tabs it goes between
+            let (tab, after) = match rects.get(index) {
+                Some(r) => (*r, false),
+                None => (rects.last().copied().unwrap_or(bar), true),
+            };
+            let line = match (tb.vertical, after) {
+                (false, false) => Rect::from_min_max(tab.left_top(), tab.left_bottom()),
+                (false, true) => Rect::from_min_max(tab.right_top(), tab.right_bottom()),
+                (true, false) => Rect::from_min_max(tab.left_top(), tab.right_top()),
+                (true, true) => Rect::from_min_max(tab.left_bottom(), tab.right_bottom()),
+            };
+            return Some((Arrival::Tab(index), line.expand(1.5)));
+        }
+        // an untouched "new 1" makes room for it: there is nothing to split
+        if crate::multiwindow::is_untouched(self) {
+            let area = self.views.area;
+            return area.contains(p).then_some((
+                Arrival::View(crate::views::Drop::Into(crate::views::MAIN)),
+                area,
+            ));
+        }
+        crate::views::drop_target(self, None, p).map(|(d, r)| (Arrival::View(d), r))
+    }
+
+    /// Shows where a dragged tab goes if it is dropped now.
+    pub fn paint_drop(&self, ctx: &egui::Context, rect: Rect) {
+        let t = self.theme;
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("tab_drop_target"),
+        ));
+        painter.rect_filled(rect, 0.0, t.accent.gamma_multiply(0.25));
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(2.0, t.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    /// Escape lets go of a dragged tab: it stays where it is.
+    fn cancel_tab_drag(&mut self, ctx: &egui::Context) {
+        if self.tab_drag.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.tab_drag = None;
+        }
     }
 
     /// Moves a tab to `to` in the tab bar, keeping the active one active.
@@ -1809,8 +1855,9 @@ impl App {
     /// Follows a dragged tab: along the tab bar it changes places with its
     /// neighbours (the tab bar's first tab is tab `first`); dropped near an
     /// edge of the editor area, or over the other view, it goes into a view
-    /// there; pulled out of the window and dropped, it goes to another
-    /// window.
+    /// there; dropped in the middle of its own view it opens in a new window
+    /// (a maximized window has no outside to drop it on), and so it does out
+    /// of the window, or it goes to the NotepadEX window there.
     fn drag_tab(
         &mut self,
         ui: &Ui,
@@ -1847,29 +1894,26 @@ impl App {
             && (away || (drag.detached && !bar.expand(4.0).contains(drag.pointer)));
         let released = ctx.input(|i| !i.pointer.primary_down());
         // over the editor area, away from its own tab bar: a view there
-        let near_bar = if tb.vertical {
-            bar.expand(TAB_DETACH_DISTANCE).contains(drag.pointer)
-        } else {
-            bar.expand2(vec2(0.0, TAB_DETACH_DISTANCE))
-                .contains(drag.pointer)
-        };
-        let target = (!near_bar && !outside_window)
-            .then(|| crate::views::drop_target(self, drag.id, drag.pointer))
+        let near_bar = near_tab_bar(tb, bar, drag.pointer);
+        // the pointer on the screen, in pixels: windows on screens of
+        // different scales do not agree on points
+        let ppp = ctx.pixels_per_point();
+        let origin = ctx.input(|i| {
+            let v = i.viewport();
+            v.inner_rect.or(v.outer_rect)
+        });
+        let screen = origin.map(|o| (o.min + drag.pointer.to_vec2()) * ppp);
+        // over another NotepadEX window, which shows where the tab would go
+        let elsewhere = drag.detached
+            && screen.is_some_and(|s| {
+                crate::multiwindow::over_another(self, &ctx, s, outside_window, !released)
+            });
+        let target = (!near_bar && !outside_window && !elsewhere)
+            .then(|| crate::views::drop_target(self, Some(drag.id), drag.pointer))
             .flatten();
         if let Some((_, preview)) = target.filter(|_| !released) {
             // the part of the editor area it would take
-            let t = self.theme;
-            let painter = ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::unique("tab_drop_target"),
-            ));
-            painter.rect_filled(preview, 0.0, t.accent.gamma_multiply(0.25));
-            painter.rect_stroke(
-                preview,
-                0.0,
-                Stroke::new(2.0, t.accent),
-                egui::StrokeKind::Inside,
-            );
+            self.paint_drop(&ctx, preview);
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             self.tab_drag = Some(drag);
             ctx.request_repaint();
@@ -1880,34 +1924,30 @@ impl App {
             crate::views::drop_tab(self, drag.id, drop);
             return;
         }
+        // the middle of its own view: a window of its own
+        let new_window = drag.detached
+            && !near_bar
+            && !outside_window
+            && !elsewhere
+            && self.tabs.len() > 1
+            && self.views.area.contains(drag.pointer);
         let local = index.wrapping_sub(first);
-        if !drag.detached && index >= first && local < rects.len() {
+        if (!drag.detached || (near_bar && !elsewhere)) && index >= first && local < rects.len() {
             // the place among the other tabs
-            let to = rects
-                .iter()
-                .enumerate()
-                .filter(|(i, r)| {
-                    let p = drag.pointer;
-                    *i != local
-                        && if tb.vertical {
-                            r.center().y < p.y
-                        } else if tb.multi_line {
-                            // rows above the pointer's, then along its row
-                            let y = p.y.clamp(bar.top(), bar.bottom() - 1.0);
-                            r.bottom() <= y || (r.top() <= y && r.center().x < p.x)
-                        } else {
-                            r.center().x < p.x
-                        }
-                })
-                .count();
+            let to = crate::multiwindow::insert_index(tb, bar, rects, Some(local), drag.pointer);
             self.move_tab(index, first + to);
         }
         if !released {
             if drag.detached {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+            if drag.detached && !outside_window && !elsewhere {
                 // the tab follows the pointer while it is over this window
                 let name = self.tabs[index].name();
                 let theme = self.theme;
+                if new_window {
+                    self.paint_new_window(&ctx, drag.pointer - drag.grab);
+                }
                 egui::Area::new(egui::Id::unique("tab_drag_ghost"))
                     .order(egui::Order::Tooltip)
                     .fixed_pos(drag.pointer - drag.grab)
@@ -1930,23 +1970,49 @@ impl App {
         if !drag.detached {
             return;
         }
-        let origin = ctx.input(|i| {
-            let v = i.viewport();
-            v.inner_rect.or(v.outer_rect)
-        });
-        let Some(origin) = origin else {
+        let Some(screen) = screen else {
             // the system does not say where the window is (Wayland)
-            if outside_window && self.tabs.len() > 1 {
+            if new_window || (outside_window && self.tabs.len() > 1) {
                 crate::multiwindow::to_new_window(self, &ctx, index, false);
             }
             return;
         };
-        let screen = origin.min + drag.pointer.to_vec2();
         // the new window puts the tab under the pointer, at the place the
         // first tab has in this window
         let first_tab = rects.first().map_or(bar.min, |r| r.min);
-        let grab = first_tab.to_vec2() + drag.grab;
-        crate::multiwindow::drop_outside(self, &ctx, drag.id, screen, grab, outside_window);
+        let grab = (first_tab.to_vec2() + drag.grab) * ppp;
+        let place = crate::multiwindow::Dropped {
+            screen,
+            grab,
+            outside_window,
+            new_window: new_window || outside_window,
+        };
+        crate::multiwindow::drop_outside(self, &ctx, drag.id, place);
+    }
+
+    /// The outline of the window a dragged tab would open, its tab at `at`.
+    fn paint_new_window(&self, ctx: &egui::Context, at: egui::Pos2) {
+        let t = self.theme;
+        let size = (self.views.area.size() * 0.5).min(vec2(420.0, 270.0));
+        let window = Rect::from_min_size(at - vec2(8.0, 8.0), size);
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("tab_new_window"),
+        ));
+        painter.rect_filled(window, 4.0, t.accent.gamma_multiply(0.25));
+        painter.rect_stroke(
+            window,
+            4.0,
+            Stroke::new(2.0, t.accent),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            window.center(),
+            egui::Align2::CENTER_CENTER,
+            "New window",
+            FontId::proportional(14.0),
+            t.text,
+        );
     }
 
     /// True while the application is on its way out: tabs that disappear
@@ -1976,6 +2042,11 @@ impl App {
 
     pub fn shortcut_text(&self, id: i32) -> Option<String> {
         self.shortcut_text.get(&id).cloned()
+    }
+
+    /// The name of a command, of those with one.
+    pub fn known_title(&self, id: i32) -> Option<String> {
+        self.command_titles.get(&id).cloned()
     }
 
     pub fn command_title(&self, id: i32) -> String {
@@ -2246,6 +2317,32 @@ impl App {
                         {
                             *clicked = Some(nc);
                         }
+                        // beyond Notepad++: a diagram as UMLet's
+                        if ui
+                            .button(crate::umlet::NEW_TITLE)
+                            .on_hover_text("UML and other diagrams, as UMLet's .uxf files")
+                            .clicked()
+                        {
+                            *clicked = Some(crate::umlet::CMD_NEW);
+                        }
+                        // beyond Notepad++: Excalidraw's and draw.io's files
+                        use crate::diagram as d;
+                        for (title, tip, id) in [
+                            (
+                                d::NEW_EXCALIDRAW,
+                                "A hand-drawn sketch, as Excalidraw's .excalidraw files",
+                                d::CMD_NEW_EXCALIDRAW,
+                            ),
+                            (
+                                d::NEW_DRAWIO,
+                                "Flowcharts and other diagrams, as draw.io's .drawio files",
+                                d::CMD_NEW_DRAWIO,
+                            ),
+                        ] {
+                            if ui.button(title).on_hover_text(tip).clicked() {
+                                *clicked = Some(id);
+                            }
+                        }
                         // beyond Notepad++: a board of tasks in columns
                         if ui
                             .button(crate::kanban::NEW_TITLE)
@@ -2370,6 +2467,18 @@ impl App {
                                 *clicked = Some(crate::nexplugins::CMD_MANAGER);
                             }
                         }
+                        if text == "&?" {
+                            // Beyond Notepad++: the documentation, inside
+                            let id = crate::help::CMD_HELP;
+                            let mut button = egui::Button::new(crate::help::TITLE);
+                            if let Some(s) = self.shortcut_text(id) {
+                                button = button.shortcut_text(s);
+                            }
+                            if ui.add(button).clicked() {
+                                *clicked = Some(id);
+                            }
+                            ui.separator();
+                        }
                         self.menu_items(ui, items, clicked);
                         crate::nexplugins::main_menu(self, ui, text, clicked);
                         if settings_menu {
@@ -2377,6 +2486,15 @@ impl App {
                             // the open documents.
                             ui.separator();
                             crate::profiles::menu(self, ui, clicked);
+                            let id = crate::toolbar::CMD_CUSTOMIZE;
+                            let title = format!("{}...", crate::toolbar::TITLE);
+                            let mut button = egui::Button::new(title);
+                            if let Some(s) = self.shortcut_text(id) {
+                                button = button.shortcut_text(s);
+                            }
+                            if ui.add(button).clicked() {
+                                *clicked = Some(id);
+                            }
                             if ui.button(crate::cloud::CLOUD_SYNC_TITLE).clicked() {
                                 *clicked = Some(crate::cloud::CMD_CLOUD_SYNC);
                             }
@@ -2385,8 +2503,19 @@ impl App {
                             }
                         }
                         if search_menu {
-                            // Beyond Notepad++: code found by its syntax
+                            // Beyond Notepad++: Replace in Files is undone as
+                            // a whole
                             ui.separator();
+                            let id = crate::replace_files::CMD_UNDO;
+                            let mut button = egui::Button::new(crate::replace_files::UNDO_TITLE);
+                            if let Some(s) = self.shortcut_text.get(&id) {
+                                button = button.shortcut_text(s.as_str());
+                            }
+                            let can = self.replace_files.can_undo();
+                            if ui.add_enabled(can, button).clicked() {
+                                *clicked = Some(id);
+                            }
+                            // Beyond Notepad++: code found by its syntax
                             let id = crate::structural::CMD_STRUCTURAL;
                             let title = format!("{}...", crate::structural::TITLE);
                             let mut button = egui::Button::new(title);
@@ -2431,12 +2560,11 @@ impl App {
                                 }
                             });
                         }
-                        #[cfg(not(target_arch = "wasm32"))]
                         if file_menu {
                             // Beyond Notepad++: editing with others
                             ui.separator();
                             ui.scroll_menu_button(crate::collab::MENU_TITLE, |ui| {
-                                for (title, id) in crate::collab::MENU {
+                                for (title, id) in crate::collab::menu() {
                                     if id == 0 {
                                         ui.separator();
                                         continue;
@@ -2475,23 +2603,15 @@ impl App {
                             });
                         }
                         if edit_menu {
-                            // Beyond Notepad++: Markdown table tools
+                            // Beyond Notepad++: Markdown formatting and
+                            // table tools
                             ui.separator();
-                            ui.scroll_menu_button(crate::md_table::SUBMENU, |ui| {
-                                for (title, id) in crate::md_table::MENU {
-                                    if *id == 0 {
-                                        ui.separator();
-                                        continue;
-                                    }
-                                    let mut button = egui::Button::new(*title);
-                                    if let Some(s) = self.shortcut_text.get(id) {
-                                        button = button.shortcut_text(s.as_str());
-                                    }
-                                    if ui.add(button).clicked() {
-                                        *clicked = Some(*id);
-                                    }
-                                }
-                            });
+                            let live = crate::md_format::live(self);
+                            let key = |id| {
+                                let mapped = self.shortcut_text.get(&id).cloned();
+                                mapped.or_else(|| crate::md_format::live_key(id).filter(|_| live))
+                            };
+                            *clicked = crate::md_format::submenus(ui, &key).or(*clicked);
                             // Beyond Notepad++: JSON, YAML, TOML and XML
                             ui.scroll_menu_button(crate::data_view::SUBMENU, |ui| {
                                 for (title, id) in crate::data_view::MENU {
@@ -2671,7 +2791,9 @@ impl App {
                                         if let Some(s) = key {
                                             button = button.shortcut_text(s.as_str());
                                         }
-                                        if ui.add(button).clicked() {
+                                        let enabled = *id != crate::database::CMD_DB_STOP
+                                            || self.database.is_running();
+                                        if ui.add_enabled(enabled, button).clicked() {
                                             *clicked = Some(*id);
                                         }
                                     }
@@ -2868,11 +2990,36 @@ impl App {
         {
             *clicked = Some(bl);
         }
+        for (id, title) in crate::notes_graph::PANEL_ENTRIES {
+            let mut button = egui::Button::new(check(self.command_checked(id), title));
+            if let Some(s) = self.shortcut_text(id) {
+                button = button.shortcut_text(s);
+            }
+            if ui.add(button).clicked() {
+                *clicked = Some(id);
+            }
+        }
+        ui.scroll_menu_button(crate::notes_graph::MENU_TITLE, |ui| {
+            for (i, group) in crate::notes_graph::MENU.iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                for &(id, title) in *group {
+                    let mut button = egui::Button::new(check(self.command_checked(id), title));
+                    if let Some(s) = self.shortcut_text(id) {
+                        button = button.shortcut_text(s);
+                    }
+                    if ui.add(button).clicked() {
+                        *clicked = Some(id);
+                    }
+                }
+            }
+        });
         for (id, title) in [
-            (crate::wiki::CMD_GRAPH, crate::notes_graph::GRAPH_TITLE),
             (crate::wiki::CMD_TAGS, crate::notes_graph::TAGS_TITLE),
             (crate::note_props::CMD_PROPERTIES, crate::note_props::TITLE),
             (crate::todo::CMD_TODO, crate::todo::TITLE),
+            (crate::help::CMD_PANEL, crate::help::TITLE),
         ] {
             if ui.button(check(self.command_checked(id), title)).clicked() {
                 *clicked = Some(id);
@@ -2888,6 +3035,22 @@ impl App {
         }
         if ui.add(button).clicked() {
             *clicked = Some(live);
+        }
+        if self.command_checked(live) {
+            for (id, title) in [
+                (
+                    crate::live_markdown::CMD_WRAP,
+                    crate::live_markdown::WRAP_TITLE,
+                ),
+                (
+                    crate::live_markdown::CMD_BAR,
+                    crate::live_markdown::BAR_TITLE,
+                ),
+            ] {
+                if ui.button(check(self.command_checked(id), title)).clicked() {
+                    *clicked = Some(id);
+                }
+            }
         }
         let tv = crate::csv_view::CMD_TABLE_VIEW;
         if ui
@@ -2954,7 +3117,7 @@ impl App {
         }
         if ui
             .add(button)
-            .on_hover_text("Show the document's bytes, and edit them (Plugins > HEX-Editor)")
+            .on_hover_text("Show the document's bytes, and edit them (NPP Plug-Ins > HEX-Editor)")
             .clicked()
         {
             *clicked = Some(hx);
@@ -3055,7 +3218,7 @@ impl App {
                     if let Some(s) = self.shortcut_text.get(id) {
                         button = button.shortcut_text(s.as_str());
                     }
-                    if ui.add(button).clicked() {
+                    if ui.add_enabled(self.command_enabled(*id), button).clicked() {
                         *clicked = Some(*id);
                     }
                 }
@@ -3065,29 +3228,34 @@ impl App {
 
     /// Whether a menu entry shows a check mark (and its toolbar button
     /// shows as pressed).
-    fn command_checked(&self, id: i32) -> bool {
+    pub(crate) fn command_checked(&self, id: i32) -> bool {
         if let Some(on) = crate::menu_state::checked(self, id) {
             return on;
         }
         let s = &self.settings;
         match id {
             crate::spell::ID_AUTO => self.spell.auto,
+            id if crate::npp::handles(id) => crate::npp::command_checked(self, id),
+            id if crate::nexplugins::handles(id) => {
+                crate::nexplugins::command_state(self, id).is_some_and(|s| s.1)
+            }
             crate::markdown::CMD_MARKDOWN_PREVIEW => {
                 self.panels.is_open(crate::panels::Panel::MarkdownPreview)
             }
             crate::wiki::CMD_BACKLINKS => self.panels.is_open(crate::panels::Panel::Backlinks),
-            crate::wiki::CMD_GRAPH => self.panels.is_open(crate::panels::Panel::Graph),
+            id if crate::notes_graph::handles(id) => crate::notes_graph::checked(self, id),
             crate::wiki::CMD_TAGS => self.panels.is_open(crate::panels::Panel::Tags),
             crate::note_props::CMD_PROPERTIES => {
                 self.panels.is_open(crate::panels::Panel::Properties)
             }
             crate::scripts::CMD_CONSOLE => self.panels.is_open(crate::panels::Panel::ScriptConsole),
+            crate::help::CMD_PANEL => self.panels.is_open(crate::panels::Panel::Help),
             crate::todo::CMD_TODO => self.panels.is_open(crate::panels::Panel::Todo),
             crate::http_client::CMD_PANEL => self.panels.is_open(crate::panels::Panel::Http),
             crate::csv_view::CMD_TABLE_VIEW => self.panels.is_open(crate::panels::Panel::TableView),
             crate::data_view::CMD_DATA_TREE => self.panels.is_open(crate::panels::Panel::DataTree),
             crate::breadcrumbs::CMD_BREADCRUMBS => self.breadcrumbs.show,
-            crate::live_markdown::CMD_LIVE_MARKDOWN => crate::live_markdown::checked(self),
+            id if crate::live_markdown::handles(id) => crate::live_markdown::checked(self, id),
             id if crate::minimap::handles(id) => crate::minimap::checked(self, id),
             id if crate::compare::handles(id) => crate::compare::checked(self, id),
             id if crate::image_view::handles(id) => crate::image_view::checked(self, id),
@@ -3095,6 +3263,8 @@ impl App {
             id if crate::huge_view::handles(id) => crate::huge_view::checked(self, id),
             id if crate::log_viewer::handles(id) => crate::log_viewer::checked(self, id),
             id if crate::canvas::handles(id) => crate::canvas::checked(self, id),
+            id if crate::umlet::handles(id) => crate::umlet::checked(self, id),
+            id if crate::diagram::handles(id) => crate::diagram::checked(self, id),
             id if crate::kanban::handles(id) => crate::kanban::checked(self, id),
             id if crate::pdf_view::handles(id) => crate::pdf_view::checked(self, id),
             id if crate::formatters::handles(id) => crate::formatters::checked(self, id),
@@ -3172,7 +3342,19 @@ impl App {
         if let Some(on) = crate::menu_state::enabled(self, id) {
             return on;
         }
-        let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
+        // of a comparison, the side with the keyboard
+        struct Shown<'a> {
+            doc: &'a Document,
+            view: &'a ViewState,
+        }
+        let active = &self.tabs[self.active.min(self.tabs.len() - 1)];
+        let tab = match crate::compare::beside(self, id) {
+            Some((doc, view)) => Shown { doc, view },
+            None => Shown {
+                doc: &active.doc,
+                view: &active.view,
+            },
+        };
         match id {
             // the stand-in of a huge file does not know
             cmd::IDM_EDIT_UNDO | cmd::IDM_EDIT_REDO | cmd::IDM_EDIT_CUT | cmd::IDM_EDIT_COPY
@@ -3181,6 +3363,10 @@ impl App {
                 id == cmd::IDM_EDIT_COPY || !tab.view.read_only
             }
             id if crate::collab::handles(id) => crate::collab::enabled(self, id),
+            id if crate::nexplugins::handles(id) => {
+                crate::nexplugins::command_state(self, id).is_none_or(|s| s.0)
+            }
+            crate::terminal::CMD_TERMINAL_CLOSE => self.terminal.can_close(),
             id if crate::convert_ui::exports(id) => {
                 !tab.doc.is_outside()
                     && crate::markdown::is_markdown(self, self.active.min(self.tabs.len() - 1))
@@ -3225,72 +3411,6 @@ impl App {
         }
     }
 
-    fn tool_bar(&self, ui: &mut Ui, icon: f32) -> Option<i32> {
-        let mut clicked = None;
-        // In the web app the toolbar scrolls sideways when it does not fit.
-        let scroll = egui::ScrollArea::horizontal()
-            .id_salt("tool_bar_scroll")
-            .scroll_source(bar_scroll_source())
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        let mut row = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(2.0);
-            for item in &self.toolbar {
-                match item {
-                    ToolItem::Separator => {
-                        let (r, _) = ui.allocate_exact_size(vec2(8.0, icon + 6.0), Sense::hover());
-                        ui.painter().vline(
-                            r.center().x,
-                            r.y_range().shrink(2.0),
-                            Stroke::new(1.0, self.theme.line),
-                        );
-                    }
-                    ToolItem::Button {
-                        command,
-                        tip,
-                        icons,
-                        ..
-                    } => {
-                        let enabled = self.command_enabled(*command);
-                        let set = if self.theme.is_dark() { 2 } else { 0 };
-                        let tex = &icons[set + usize::from(!enabled)];
-                        let image = egui::Image::new((tex.id(), vec2(icon, icon)));
-                        let checked = self.command_checked(*command);
-                        let button = egui::Button::image(image)
-                            .frame_when_inactive(checked)
-                            .selected(checked);
-                        let resp = ui
-                            .add_enabled_ui(enabled, |ui| {
-                                ui.spacing_mut().button_padding = vec2(3.0, 3.0);
-                                ui.add(button)
-                            })
-                            .inner;
-                        let title = self
-                            .command_titles
-                            .get(command)
-                            .map(String::as_str)
-                            .unwrap_or(tip.as_str());
-                        let label = strip_mnemonic(&crate::native_lang::command(*command, title));
-                        let tip_text = match self.shortcut_text.get(command) {
-                            Some(s) => format!("{label} ({s})"),
-                            None => label,
-                        };
-                        if resp.on_hover_text(tip_text).clicked() {
-                            clicked = Some(*command);
-                        }
-                    }
-                }
-            }
-            crate::npp::toolbar_ui(self, ui, icon, &mut clicked);
-        };
-        if crate::platform::IS_WEB {
-            scroll.show(ui, |ui| ui.horizontal(|ui| row(ui)));
-        } else {
-            ui.horizontal(|ui| row(ui));
-        }
-        clicked
-    }
-
     /// The tab bar of view `view`, as Preferences > Tab Bar sets it up:
     /// with more than one view each has its own above it, as in Notepad++.
     fn tab_bar(&mut self, ui: &mut Ui, view: crate::views::ViewId) -> Option<i32> {
@@ -3313,8 +3433,12 @@ impl App {
         let peek = crate::switcher::options(self);
         let mut peeked = None;
         let dark = t.is_dark();
+        // tabs beyond the window are not drawn: of a thousand open files a
+        // few have their tab on screen (a screen reader reads them all)
+        let all = crate::a11y::enabled(ui.ctx());
         let mut tabs_ui = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let clip = ui.clip_rect();
             for (i, tab) in self
                 .tabs
                 .iter()
@@ -3323,6 +3447,23 @@ impl App {
                 .take(range.len())
             {
                 let active = Some(i) == shown || dragged == Some(tab.id);
+                // past the end of the bar, where a tab's length shows nowhere
+                let at = ui.cursor().min;
+                let past = if tb.vertical {
+                    at.y > clip.bottom()
+                } else {
+                    at.x > clip.right() && !tb.multi_line
+                };
+                if past && !all && dragged != Some(tab.id) {
+                    let length = 100.0;
+                    let size = if tb.vertical {
+                        vec2(height, length)
+                    } else {
+                        vec2(length, height)
+                    };
+                    rects.push(ui.allocate_space(size).1);
+                    continue;
+                }
                 let galley =
                     ui.painter()
                         .layout_no_wrap(tb.label(&tab.name()), font.clone(), t.text);
@@ -3743,6 +3884,12 @@ impl App {
                 }
             }
         }
+        // a field is one line high: a message of several lines (a language
+        // server's error) would be centred as a block and cut off
+        let first = one_line(&message.unwrap_or(language));
+        for (text, _) in &mut fields {
+            *text = one_line(text);
+        }
         let narrow = crate::platform::IS_WEB && ui.available_width() < 900.0;
         let fields = if narrow {
             // On a narrow screen the fields keep their order from the left
@@ -3761,8 +3908,7 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let font = FontId::proportional(12.0);
                         let (ink, line) = (self.theme.text, self.theme.line);
-                        let message = message.unwrap_or_else(|| language.clone());
-                        for (text, min) in std::iter::once((message, 0.0)).chain(fields) {
+                        for (text, min) in std::iter::once((first, 0.0)).chain(fields) {
                             let spoken = text.clone();
                             let galley = ui.painter().layout_no_wrap(text, font.clone(), ink);
                             let _ = min;
@@ -3867,7 +4013,6 @@ impl App {
                     });
                 }
                 // who is in the session: a click opens the Collaborate window
-                #[cfg(not(target_arch = "wasm32"))]
                 if let Some((text, short)) = crate::collab::status_text(self) {
                     let layout = |t: String| {
                         let font = FontId::proportional(12.0);
@@ -3898,16 +4043,28 @@ impl App {
                         self.pending_commands.push(crate::collab::CMD_WINDOW);
                     }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::update::status(self, ui);
                 let rest = ui.available_rect_before_wrap();
-                let first = message.unwrap_or_else(|| language.clone());
-                crate::a11y::label(ui, egui::Id::unique("status-field-first"), rest, &first);
-                ui.painter().with_clip_rect(rest).text(
-                    pos2(rest.left() + 5.0, rest.center().y),
-                    Align2::LEFT_CENTER,
-                    first,
-                    FontId::proportional(12.0),
+                let id = egui::Id::unique("status-field-first");
+                let resp = ui.interact(rest, id, Sense::hover());
+                crate::a11y::text_label(&resp, &first);
+                let font = FontId::proportional(12.0);
+                let mut job =
+                    egui::text::LayoutJob::simple_singleline(first.clone(), font, self.theme.text);
+                job.wrap =
+                    egui::text::TextWrapping::truncate_at_width((rest.width() - 10.0).max(0.0));
+                let galley = ui.painter().layout_job(job);
+                let cut = galley.elided;
+                ui.painter().with_clip_rect(rest).galley(
+                    pos2(rest.left() + 5.0, rest.center().y - galley.size().y / 2.0),
+                    galley,
                     self.theme.text,
                 );
+                // what does not fit is in the tooltip
+                if cut {
+                    resp.on_hover_text(first);
+                }
             });
         });
     }
@@ -3923,7 +4080,23 @@ impl App {
     }
 }
 
+/// `text` with its lines joined by spaces, for a place one line high.
+fn one_line(text: &str) -> String {
+    if !text.contains(['\n', '\r']) {
+        return text.to_string();
+    }
+    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    lines.collect::<Vec<_>>().join(" ")
+}
+
 impl eframe::App for App {
+    /// For [`crate::platform::started`]: the page stores the session when it
+    /// is hidden.
+    #[cfg(target_arch = "wasm32")]
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::bench::input(self, raw_input);
@@ -3956,12 +4129,15 @@ impl eframe::App for App {
         crate::collab::exit(self);
         // View > Terminal: the shells come back at the next launch
         crate::terminal::on_exit(self);
+        // Agent Panel: the threads are there again at the next launch
+        crate::agent::on_exit(self);
         // Notepad++ plugins save their settings
         crate::npp::shutdown(self);
-        // Preferences > MISC. > Auto-updater: "Enable on NotepadEX exit"
-        crate::update::on_exit(self);
         // the dev containers this window started (`shutdownAction`)
         nex_core::container::stop_started();
+        // Preferences > MISC. > Auto-updater: installs the update that is
+        // ready once this process is gone
+        crate::update::on_exit(self);
     }
 }
 
@@ -3970,6 +4146,8 @@ impl App {
         crate::startup::frame();
         let ctx = ui.ctx().clone();
         crate::pace::frame(self, &ctx);
+        // Preferences > MISC. > Disable all animations
+        crate::motion::sync(&self.dialogs, &ctx);
         // screen readers: the window's name and what the status bar says
         crate::a11y::window(&ctx, &self.title, false, false);
         crate::a11y::live_region(&ctx);
@@ -4011,6 +4189,7 @@ impl App {
             crate::platform::open_dropped(self, &ctx, dropped);
         }
         crate::crash::part("session", || crate::platform::poll(self, &ctx));
+        self.cancel_tab_drag(&ctx);
         crate::crash::part("other windows", || crate::multiwindow::poll(self, &ctx));
         crate::file_prefs::poll(self);
 
@@ -4046,6 +4225,12 @@ impl App {
         {
             crate::file_finder::go_to_file(self);
         }
+        // Preferences' own Ctrl+F, while it is drawn in this window
+        if !modal_open && !self.palette.open {
+            crate::prefs_window::take_keys(self, &ctx);
+            // and the Help Book's
+            crate::help::take_keys(self, &ctx);
+        }
         // the Search results window's own keys, while it has the keyboard
         crate::find_ops::finder_keys(self, &ctx);
         // the Explorer's tree's own keys, while it has the keyboard
@@ -4061,11 +4246,20 @@ impl App {
             crate::vim::frame(self, &ctx, &mut commands);
             crate::helix::frame(self, &ctx, &mut commands);
             crate::keymap::chord_frame(self, &ctx, &mut commands);
+            // a Markdown document shown live: Ctrl+B is Bold
+            crate::md_format::take_keys(self, &ctx, &mut commands);
             // keys given to Scintilla commands in the Shortcut Mapper
             let keys = &self.scintilla_keys;
             let taken = &self.shortcuts;
-            commands.extend(ctx.input_mut(|i| keys.translate(&mut i.events, taken)));
+            // a text field keeps the keys that edit it
+            let in_field = ctx.text_edit_focused();
+            if !in_field {
+                commands.extend(ctx.input_mut(|i| keys.translate(&mut i.events, taken)));
+            }
             for (shortcut, id) in &self.shortcuts {
+                if in_field && crate::field_keys::edits(shortcut) {
+                    continue;
+                }
                 if ctx.input_mut(|i| consume_shortcut(i, shortcut)) {
                     commands.push(*id);
                 }
@@ -4079,6 +4273,8 @@ impl App {
             let viewer = !self.tabs.is_empty()
                 && (crate::pdf_view::active(self)
                     || crate::canvas::active(self)
+                    || crate::umlet::active(self)
+                    || crate::diagram::active(self)
                     || crate::kanban::active(self)
                     || crate::hex_view::active(self)
                     || crate::image_view::shows(
@@ -4160,7 +4356,7 @@ impl App {
                 commands.extend(self.tab_bar(ui, crate::views::MAIN));
             });
         }
-        part("monitoring", || self.poll_monitoring(&ctx));
+        part("monitoring", || crate::monitor::frame(self, &ctx));
         part("prefs", || crate::prefs::frame(self, &ctx));
         part("mcp", || crate::mcp::frame(self, &ctx));
         part("agent", || crate::agent::frame(self, &ctx));
@@ -4193,11 +4389,7 @@ impl App {
         if style != self.toolbar_style || px != self.toolbar_icon_px {
             self.toolbar_style = style;
             self.toolbar_icon_px = px;
-            for item in &mut self.toolbar {
-                if let ToolItem::Button { source, icons, .. } = item {
-                    *icons = toolbar_icons(ctx, *source, &style, px);
-                }
-            }
+            self.bar.icons = all_toolbar_icons(ctx, &style, px);
         }
         let tab_px = icon_pixel_size(ctx, 16);
         if tab_px != self.tab_icon_px {
@@ -4283,6 +4475,16 @@ impl App {
                 rebuild = true;
             }
         }
+        // the font of UMLet diagrams, once found
+        if let Some(faces) = crate::umlet::paint::fonts::take() {
+            self.umlet.faces = Some(faces);
+            rebuild = true;
+        }
+        // the handwriting of Excalidraw drawings, with the first diagram
+        if self.diagram.hand && !self.diagram.hand_added {
+            self.diagram.hand_added = true;
+            rebuild = true;
+        }
         if rebuild {
             ctx.set_fonts(self.font_definitions());
             ctx.request_repaint();
@@ -4322,6 +4524,12 @@ impl App {
                 egui::FontFamily::Name(crate::dialog::DIALOG_FAMILY.into()),
                 family,
             );
+        }
+        if let Some(faces) = &self.umlet.faces {
+            crate::umlet::paint::add_to(&mut defs, faces);
+        }
+        if self.diagram.hand_added {
+            crate::diagram::add_fonts(&mut defs);
         }
         self.editor_font.add_to(&mut defs);
         // the web app's fonts of Arabic, Hebrew and the Indic scripts
@@ -4393,7 +4601,7 @@ impl App {
             egui::Panel::top("tool_bar")
                 .frame(panel.inner_margin(egui::Margin::symmetric(0, 2)))
                 .show(ui, |ui| {
-                    commands.extend(self.tool_bar(ui, toolbar.set.size() as f32));
+                    commands.extend(crate::toolbar::show(self, ui, toolbar.set.size() as f32));
                 });
         }
         if !general.hide_status {
@@ -4413,7 +4621,7 @@ impl App {
         if self.macros.recording && !self.palette.open {
             let tab_id = self.tabs[self.active.min(self.tabs.len() - 1)].id;
             let editor_id = egui::Id::unique(("editor", tab_id));
-            if ctx.memory(|m| m.has_focus(editor_id)) {
+            if ctx.memory(|m| m.has_focus(editor_id)) || crate::huge_view::has_focus(self) {
                 let events = ctx.input(|i| i.events.clone());
                 self.macros.record_input(&events);
             }
@@ -4525,7 +4733,9 @@ impl App {
                             };
                             let t = self.tabs[o].view.visible_lines.0 as isize;
                             let to = (t + top as isize - last as isize).max(0) as usize;
+                            // (an animation would be behind at the next line)
                             self.tabs[o].view.scroll_to_line = Some(to);
+                            self.tabs[o].view.scroll_at_once = true;
                         }
                     }
                 }
@@ -4576,12 +4786,17 @@ impl App {
         }
         // View > Compare: the comparison in place of the editor
         if self.compares.contains_key(&self.tabs[index].id) {
-            crate::compare::show(self, ui, index);
+            crate::compare::show(self, ui, index, commands);
             return;
         }
+        self.tabs[index].view.compare = None;
         // folders compared: the two trees
         if crate::folder_compare::shows(self, index) {
             crate::folder_compare::show(self, ui, index);
+            return;
+        }
+        if crate::help::shows(self, index) {
+            crate::help::tab_ui(self, ui, index);
             return;
         }
         // a three-way merge: its columns, and the result in the editor below
@@ -4603,7 +4818,7 @@ impl App {
             crate::huge_view::show(self, ui, shown_doc);
             return;
         }
-        // Plugins > HEX-Editor > View in HEX: the bytes
+        // NPP Plug-Ins > HEX-Editor > View in HEX: the bytes
         if crate::hex_view::shows(self, shown_doc) {
             crate::hex_view::show(self, ui, shown_doc);
             return;
@@ -4618,6 +4833,16 @@ impl App {
             crate::canvas::show(self, ui, shown_doc);
             return;
         }
+        // a .uxf file: the UMLet diagram
+        if crate::umlet::shows(self, shown_doc) {
+            crate::umlet::show(self, ui, shown_doc);
+            return;
+        }
+        // an Excalidraw drawing or a draw.io diagram
+        if crate::diagram::shows(self, shown_doc) {
+            crate::diagram::show(self, ui, shown_doc);
+            return;
+        }
         // a Markdown file that is a Kanban board: its columns
         if crate::kanban::shows(self, shown_doc) {
             crate::kanban::show(self, ui, shown_doc);
@@ -4628,6 +4853,11 @@ impl App {
             crate::pdf_view::show(self, ui, shown_doc);
             return;
         }
+        self.text_editor(ui, index, commands);
+    }
+
+    /// The text of tab `index` in the editor (a side of a comparison too).
+    pub(crate) fn text_editor(&mut self, ui: &mut Ui, index: usize, commands: &mut Vec<i32>) {
         let mut settings = self.settings;
         // Preferences > Editing 2 > Multi-Editing
         let p = self.dialogs.preference_page("Editing 2");
@@ -4645,11 +4875,18 @@ impl App {
         let touch = self.touch;
         // View > Live Markdown Editing
         crate::live_markdown::prepare(self, index, doc_tab);
-        // Plugins > DSpellCheck: the misspelt words around the screen
+        let live = self.tabs[index].view.live_md.is_some();
+        settings.word_wrap |= live && self.live_markdown.wrap;
+        if live && self.live_markdown.bar && !self.modes.bare() {
+            crate::md_bar::show(self, ui, index, commands);
+        }
+        // NPP Plug-Ins > DSpellCheck: the misspelt words around the screen
         {
             let doc_index = crate::views::document_index(self, index);
             let language = crate::lsp::language_of(self, doc_index);
             crate::spell::prepare(self, index, doc_index, language, large.is_some());
+            // Preferences > Highlighting > Incorrect Syntax
+            crate::syntax_errors::prepare(self, ui.ctx(), index, doc_index, language);
         }
         // a clone shown in the unfocused view draws its twin's document
         let doc_index = crate::views::document_index(self, index);
@@ -4696,6 +4933,9 @@ impl App {
         let map_open = self.panels.visible(crate::panels::Panel::DocumentMap);
         settings.minimap &= !bare && !touch && !(map_open && focused);
         settings.scroll_marks &= !bare;
+        if self.tabs[index].view.compare.is_some() {
+            crate::compare::settings(&mut settings);
+        }
         let smart = smart.map(|w| {
             let text: String = w.text.iter().collect();
             crate::find::Query::plain(&text, w.match_case, w.whole_word)
@@ -4711,6 +4951,8 @@ impl App {
                 self,
                 &self.tabs[doc_index].doc,
                 language,
+                self.pace
+                    .busy(self.tabs[doc_index].id, &self.tabs[doc_index].doc),
             ));
         }
         extra_marks.extend(server_marks);
@@ -4750,14 +4992,20 @@ impl App {
             };
         }
         view.busy = pace.busy(doc_tab_id, doc);
+        view.fold_wake.get_or_insert_with(|| ui.ctx().clone());
         view.fold_levels(doc, language, udl_lang.as_ref());
         view.touch = touch;
         let id = egui::Id::unique(("editor", tab_id));
         let semantic = view.lsp.semantic.clone();
-        let mut highlight = |doc: &nex_core::Document, first: usize, last: usize| {
+        let mut highlight = |doc: &nex_core::Document,
+                             first: usize,
+                             last: usize,
+                             shown: &crate::syntax::Shown| {
             let mut runs = match language.name.strip_prefix("udl:") {
                 Some(name) => udl.lines(tab_id, name, doc, first, last),
-                None => syntax.lines(tab_id, language, doc, extension_theme, first, last),
+                None => {
+                    syntax.lines_soon(tab_id, language, doc, extension_theme, first, last, shown)
+                }
             };
             if let Some(spans) = &semantic {
                 crate::lsp::overlay_semantic(&mut runs, first, last, spans, |capture| {
@@ -4769,31 +5017,11 @@ impl App {
         // Ctrl+mouse wheel over the editor: View > Zoom In / Zoom Out
         let editor_rect = ui.available_rect_before_wrap();
         if ui.rect_contains_pointer(editor_rect) {
-            let steps = ui.input(|i| {
-                let mut turned = 0.0;
-                for e in &i.events {
-                    if let egui::Event::MouseWheel {
-                        unit,
-                        delta,
-                        modifiers,
-                        ..
-                    } = e
-                    {
-                        if modifiers.command || modifiers.ctrl {
-                            turned += match unit {
-                                egui::MouseWheelUnit::Point => delta.y / 50.0,
-                                // a notch is a line (a fine wheel turns
-                                // part of one)
-                                egui::MouseWheelUnit::Line => delta.y,
-                                egui::MouseWheelUnit::Page => delta.y.signum(),
-                            };
-                        }
-                    }
-                }
-                turned
-            });
+            let steps = wheel_turned(ui);
             self.zoom_wheel = wheel_zoom_steps(self.zoom_wheel + steps, commands);
         }
+        // the formatting commands of a Markdown document shown live
+        let live_keys = live.then_some(&self.shortcut_text);
         let spell = &mut self.spell;
         let mut spell_action = None;
         editor::show(ui, doc, view, &settings, id, &mut highlight, |ui, word| {
@@ -4807,6 +5035,15 @@ impl App {
                     .position(|e| e.id == id)
                     .is_none_or(|i| enabled[i])
             };
+            if let Some(keys) = live_keys {
+                let key = |id| {
+                    keys.get(&id)
+                        .cloned()
+                        .or_else(|| crate::md_format::live_key(id))
+                };
+                commands.extend(crate::md_format::submenus(ui, &key));
+                ui.separator();
+            }
             commands.extend(crate::context_menu::show(ui, entries, &enabled));
             if !plugin_entries.is_empty() {
                 ui.separator();
@@ -4866,7 +5103,10 @@ impl App {
         part("log_viewer", || crate::log_viewer::rules_window(self, &ctx));
         part("hex_view", || crate::hex_view::windows(self, &ctx));
         part("canvas", || crate::canvas::frame(self));
+        part("umlet", || crate::umlet::frame(self));
+        part("diagram", || crate::diagram::frame(self));
         part("kanban", || crate::kanban::frame(self));
+        part("help", || crate::help::frame(self, &ctx));
         part("todo", || crate::todo::frame(self, &ctx));
         part("pdf_view", || crate::pdf_view::frame(self));
         part("tasks", || crate::tasks::frame(self, &ctx));
@@ -4882,9 +5122,9 @@ impl App {
         part("convert_ui", || crate::convert_ui::frame(self, &ctx));
         part("sftp", || crate::sftp::frame(self, &ctx));
         part("devcontainer", || crate::devcontainer::frame(self, &ctx));
+        part("replace_files", || crate::replace_files::frame(self, &ctx));
         part("structural", || crate::structural::frame(self, &ctx));
         part("semantic", || crate::semantic::frame(self, &ctx));
-        #[cfg(not(target_arch = "wasm32"))]
         part("collab", || crate::collab::frame(self, &ctx));
         part("formatters", || crate::formatters::frame(self, &ctx));
         part("cmdline", || crate::cmdline::frame(self, &ctx));
@@ -4911,6 +5151,7 @@ impl App {
         part("debugger", || crate::debugger::frame(self, &ctx));
         part("navigation", || crate::navigation::frame(self, &ctx));
         self.pump_close_queue(&ctx);
+        part("toolbar", || crate::toolbar::show_window(self, &ctx));
         part("crash reports", || crate::crash::show(self, &ctx));
         crate::which_key::show(self, &ctx);
         self.palette_ui(&ctx, bar);
@@ -5012,7 +5253,36 @@ fn editor_zoom_keys(ctx: &egui::Context) -> Vec<i32> {
 
 /// Turns whole steps of Ctrl+wheel (up is positive) into View > Zoom In /
 /// Zoom Out; returns the part of a step left over.
-fn wheel_zoom_steps(mut turned: f32, commands: &mut Vec<i32>) -> f32 {
+/// How far Ctrl+mouse wheel turned in this frame, in lines.
+pub(crate) fn wheel_turned(ui: &Ui) -> f32 {
+    let line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+    let notch = crate::motion::points_per_notch(line);
+    ui.input(|i| {
+        let mut turned = 0.0;
+        for e in &i.events {
+            if let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = e
+            {
+                if modifiers.command || modifiers.ctrl {
+                    turned += match unit {
+                        egui::MouseWheelUnit::Point => delta.y / notch,
+                        // a notch is a line (a fine wheel turns
+                        // part of one)
+                        egui::MouseWheelUnit::Line => delta.y,
+                        egui::MouseWheelUnit::Page => delta.y.signum(),
+                    };
+                }
+            }
+        }
+        turned
+    })
+}
+
+pub(crate) fn wheel_zoom_steps(mut turned: f32, commands: &mut Vec<i32>) -> f32 {
     use crate::resources::cmd::{IDM_VIEW_ZOOMIN, IDM_VIEW_ZOOMOUT};
     while turned >= 1.0 {
         commands.push(IDM_VIEW_ZOOMIN);

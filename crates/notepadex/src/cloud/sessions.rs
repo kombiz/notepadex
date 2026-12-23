@@ -18,6 +18,7 @@
 
 use super::{bytes, Cloud};
 use crate::app::App;
+use crate::motion::UiExt as _;
 use nex_sync::host::{Command, Host};
 use nex_sync::{DocId, SessionId, SessionInfo};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -127,7 +128,7 @@ fn now_ms() -> u64 {
     }
 }
 
-fn ago(ms: u64) -> String {
+pub fn ago(ms: u64) -> String {
     let s = now_ms().saturating_sub(ms) / 1000;
     match s {
         0..=59 => "just now".into(),
@@ -745,7 +746,7 @@ fn body(
                                     }
                                     None => {
                                         ui.horizontal(|ui| {
-                                            ui.spinner();
+                                            ui.busy();
                                             ui.weak("Loading the preview...");
                                         });
                                     }

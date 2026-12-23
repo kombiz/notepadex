@@ -20,16 +20,20 @@ description: Hur NotepadEX färgar kod med tree-sitter för alla Notepad++:s spr
 <p>Färgerna för syntaxmarkeringen kommer från ett av två ställen:</p>
 <ul>
 <li><a href="/docs/customize/dark-mode-and-styles/">Stilkonfigurering</a> (<b>Inställningar &gt; Stilkonfigurering</b>) med Notepad++:s teman, till exempel Default, Obsidian, Monokai, Zenburn och Solarized. Varje språks stilar, som nyckelord, kommentarer och strängar, kan ändras en i taget.</li>
-<li>Ett tema från ett <a href="/docs/extensions/themes-and-icon-themes/">Zed-tillägg</a>, till exempel Catppuccin, Dracula eller One Dark, som du väljer i <b>Extensions &gt; Theme</b>. De färgar koden efter tolkens namn, precis som Zed.</li>
+<li>Ett tema från ett <a href="/docs/extensions/themes-and-icon-themes/">Zed-tillägg</a>, till exempel Catppuccin, Dracula eller One Dark, som du väljer i <b>Zed Extensions &gt; Theme</b>. De färgar koden efter tolkens namn, precis som Zed.</li>
 </ul>
 <figure><img src="/docs-img/highlight-rust.webp" alt="Rust-kod i mörkt läge med makron, attribut, livstider, typer och strängar i olika färger"><figcaption>Rust i mörkt läge.</figcaption></figure>
 
 <h2>Fler språk från tillägg</h2>
-<p>Installera ett Zed-tillägg som för med sig ett språk, till exempel Kotlin, Zig, Elixir eller Svelte, från <b>Extensions &gt; Extensions Manager</b>. Dess grammatik kompileras första gången en fil i det språket öppnas, och språket dyker upp i menyn Språk.</p>
+<p>Installera ett Zed-tillägg som för med sig ett språk, till exempel Kotlin, Zig, Elixir eller Svelte, från <b>Zed Extensions &gt; Zed Extensions Manager</b>. Dess grammatik kompileras första gången en fil i det språket öppnas, och språket dyker upp i menyn Språk.</p>
 <figure><img src="/docs-img/highlight-kotlin-extension.webp" alt="En Kotlin-fil färgad av grammatiken i tillägget zedex kotlin"><figcaption>Kotlin, färgat av ett tilläggs grammatik.</figcaption></figure>
 
 <h2>Ditt eget språk</h2>
 <p>För ett språk som ingen grammatik täcker, till exempel ett eget konfigurationsformat, definierar du ett <a href="/docs/code/user-defined-languages/">användardefinierat språk</a> med dess nyckelord, kommentarer och operatorer.</p>
 
+<h2>Felaktig syntax</h2>
+<p>NotepadEX stryker under felaktig syntax med en röd våglinje medan du skriver, till exempel en parentes som aldrig stängs, och markerar den i rött på rullningslisten. Håll musen över den för att se vad som är fel. Det fungerar utan språkserver i de flesta språk, bland annat JavaScript, TypeScript, Python, Java, C#, PHP, Go, Rust, Ruby, HTML, CSS, JSON, XML och YAML. I C, C++, SQL, Pascal, PowerShell och språken från tillägg markeras bara parenteser och citattecken utan sin andra halva, och i C och C++ även vissa semikolon som saknas.</p>
+<p>Stäng av det genom att avmarkera <b>Inställningar &gt; Highlighting &gt; Underline incorrect syntax while typing</b>, eller ange <code>"syntax_errors": false</code> för ett språk i <a href="/docs/customize/settings-json/">settings.json</a>. Filer över 16 MB kontrolleras inte.</p>
+
 <h2>Stäng av den</h2>
-<p><b>Visa &gt; Syntax Highlighting</b> slår av och på syntaxmarkeringen för alla dokument. Filer som är större än gränsen för stora filer i <b>Inställningar &gt; Prestanda</b> öppnas utan syntaxmarkering, så att de förblir snabba.</p>
+<p><b>Visa &gt; Syntax Highlighting</b> slår av och på syntaxmarkeringen för alla dokument. Även stora filer får syntaxmarkering: över 16 MB läses bara delen runt raderna på skärmen, så att de förblir snabba.</p>

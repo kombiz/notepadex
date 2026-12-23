@@ -130,38 +130,27 @@ impl Options {
         true
     }
 
-    /// Only what is about the files, not a window or a run.
-    pub fn about_files(&self) -> Options {
-        Options {
-            line: self.line,
-            column: self.column,
-            position: self.position,
-            language: self.language.clone(),
-            udl: self.udl.clone(),
-            monitor: self.monitor,
-            read_only: self.read_only,
-            open_session: self.open_session,
-            ..Default::default()
+    /// The switches a second launch hands to the running NotepadEX. The
+    /// ones for the window or the whole run stay behind, as in Notepad++
+    /// (its `CmdLineParamsDTO`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn handed_over(switches: &[String]) -> Options {
+        let mut all = Options::default();
+        for s in switches {
+            all.take(s, &mut || None);
         }
-    }
-
-    /// These options as switches, for [`Options::take`]: those of
-    /// [`Options::about_files`].
-    pub fn switches(&self) -> Vec<String> {
-        let number = |name: &str, n: Option<usize>| n.map(|n| format!("{name}{n}"));
-        let text = |name: &str, t: &Option<String>| t.as_ref().map(|t| format!("{name}{t}"));
-        let flag = |name: &str, on: bool| on.then(|| name.to_string());
-        let all = [
-            number("-n", self.line),
-            number("-c", self.column),
-            number("-p", self.position),
-            text("-l", &self.language),
-            text("-udl=", &self.udl),
-            flag("-monitor", self.monitor),
-            flag("-ro", self.read_only),
-            flag("-openSession", self.open_session),
-        ];
-        all.into_iter().flatten().collect()
+        Options {
+            line: all.line,
+            column: all.column,
+            position: all.position,
+            language: all.language,
+            udl: all.udl,
+            monitor: all.monitor,
+            read_only: all.read_only,
+            open_session: all.open_session,
+            plugin_message: all.plugin_message,
+            ..Options::default()
+        }
     }
 
     /// The window's place from `-x` and `-y`.
@@ -331,44 +320,65 @@ pub fn saving_forbidden(app: &App) -> bool {
     app.cmdline.full_read_only == Some(true)
 }
 
-/// `-openFoldersAsWorkspace`: folders go to the Folder as Workspace panel.
-pub const FOLDERS_AS_WORKSPACE: &str = "-openFoldersAsWorkspace";
-
-/// Opens the files another launch handed over, with those of its switches
-/// that are about the files, as Notepad++ does. The others are about a
-/// window or a run, and this one goes on as it is.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn handed_over(app: &mut App, files: &[PathBuf], switches: &[String]) {
-    let mut all = Options::default();
-    for switch in switches {
-        all.take(switch, &mut || None);
+/// Opens the folders among `paths` as the project (`nex .`), in Folder as
+/// Workspace, and gives back the files. They take the place of the folders
+/// there, as File > Recent Folders does, so that the terminal, tasks and
+/// searches work in them; with `add` (`-openFoldersAsWorkspace`) they join
+/// them. (Notepad++ opens every file of a folder instead.)
+pub fn open_folders(app: &mut App, paths: Vec<PathBuf>, add: bool) -> Vec<PathBuf> {
+    let (folders, files): (Vec<_>, Vec<_>) =
+        paths.into_iter().partition(|p| nex_core::fs::is_dir(p));
+    if !add && !folders.is_empty() {
+        app.panels.folders.clear();
     }
-    let folders = switches.iter().any(|s| s == FOLDERS_AS_WORKSPACE);
-    open(app, &all.about_files(), files, folders);
+    for f in folders {
+        // C:\x, as the folder picker names it, not \\?\C:\x
+        #[cfg(not(target_arch = "wasm32"))]
+        let f = PathBuf::from(crate::devcontainer::plain_path(&f));
+        crate::file_finder::add_folder(app, f);
+    }
+    files
+}
+
+/// What another launch hands to this running NotepadEX: its folders and
+/// files, with the switches Notepad++ passes on as well.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn handed_over(app: &mut App, request: nex_session::instance::Request) {
+    let o = Options::handed_over(&request.switches);
+    let files = request.files.into_iter().map(PathBuf::from).collect();
+    open_files(app, &o, files, request.add_folders);
+    #[cfg(windows)]
+    if let Some(m) = o.plugin_message {
+        crate::npp::send_plugin_message(app, m);
+    }
+}
+
+/// Opens folders and files, and applies the switches for the files. Gives
+/// the tabs of the files.
+fn open_files(app: &mut App, o: &Options, paths: Vec<PathBuf>, add_folders: bool) -> Vec<u64> {
+    let files = open_folders(app, paths, add_folders);
+    // read at once
+    let names = if o.open_session { &[][..] } else { &files };
+    crate::preload::with_names(names, || open_each(app, o, &files))
 }
 
 /// The path the document of `file` has: for a file on a server that of its
 /// copy.
 fn document_path(file: &Path) -> PathBuf {
+    let file = file.to_path_buf();
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some((server, remote)) = crate::sftp::parse_url(&file.to_string_lossy()) {
-        return crate::sftp::local_path(&crate::sftp::cache_root(), &server, &remote);
-    }
-    let path = nex_core::fs::canonicalize(file);
-    nex_core::wsl::normalize(&path.unwrap_or_else(|_| file.to_path_buf()))
+    let file = match crate::sftp::parse_url(&file.to_string_lossy()) {
+        Some((server, remote)) => {
+            crate::sftp::local_path(&crate::sftp::cache_root(), &server, &remote)
+        }
+        None => file,
+    };
+    nex_core::wsl::normalize(&nex_core::fs::canonicalize(&file).unwrap_or(file))
 }
 
-/// Opens `files` and applies the switches that are about files. Returns
-/// the tabs.
-fn open(app: &mut App, o: &Options, files: &[PathBuf], folders_as_workspace: bool) -> Vec<u64> {
+fn open_each(app: &mut App, o: &Options, files: &[PathBuf]) -> Vec<u64> {
     let mut opened = Vec::new();
     for f in files {
-        #[cfg(not(target_arch = "wasm32"))]
-        if folders_as_workspace && f.is_dir() {
-            crate::file_finder::add_folder(app, f.clone());
-            continue;
-        }
-        let _ = folders_as_workspace;
         if o.open_session {
             match std::fs::read_to_string(f) {
                 Ok(xml) => {
@@ -381,20 +391,19 @@ fn open(app: &mut App, o: &Options, files: &[PathBuf], folders_as_workspace: boo
             continue;
         }
         app.open_path(f);
-        // a file that does not open, or only later, leaves another
-        // document in front, and a session file opens others
+        // a file that could not be opened, or only later, leaves another tab
+        // in front
         let path = document_path(f);
         if let Some(t) = app.tabs.get(app.active) {
-            if t.doc.path.as_ref() == Some(&path) {
+            if t.doc.path.as_deref() == Some(&path) {
                 opened.push(t.id);
             }
         }
     }
     for id in &opened {
-        let Some(i) = app.tabs.iter().position(|t| t.id == *id) else {
-            continue;
-        };
-        apply_to_tab(app, o, i);
+        if let Some(i) = app.tabs.iter().position(|t| t.id == *id) {
+            apply_to_tab(app, o, i);
+        }
     }
     opened
 }
@@ -424,7 +433,7 @@ pub fn startup(
         }
     }
     let files = expand(files.to_vec(), o.recursive);
-    let opened = open(app, o, &files, folders_as_workspace);
+    let opened = open_files(app, o, files, folders_as_workspace);
     if o.always_on_top && !app.modes.always_on_top {
         app.pending_commands
             .push(crate::resources::cmd::IDM_VIEW_ALWAYSONTOP);
@@ -509,9 +518,7 @@ fn apply_to_tab(app: &mut App, o: &Options, i: usize) {
         let id = app.tabs[i].id;
         app.lsp.chosen.insert(id, l);
     }
-    if o.monitor {
-        app.start_monitoring(i);
-    }
+    let monitoring = o.monitor && app.start_monitoring(i);
     let tab = &mut app.tabs[i];
     if o.read_only || o.full_read_only.is_some() {
         tab.view.read_only = true;
@@ -523,7 +530,7 @@ fn apply_to_tab(app: &mut App, o: &Options, i: usize) {
         } else if o.line.is_some() || o.column.is_some() {
             let line = o.line.unwrap_or(1).max(1) - 1;
             Place::Line(line as u64, o.column.unwrap_or(1).max(1) - 1)
-        } else if o.monitor {
+        } else if monitoring {
             Place::End
         } else {
             return;
@@ -549,7 +556,7 @@ fn apply_to_tab(app: &mut App, o: &Options, i: usize) {
             .chars()
             .count();
         Some(start + (o.column.unwrap_or(1) - 1).min(len))
-    } else if o.monitor {
+    } else if monitoring {
         Some(doc.len_chars())
     } else {
         None

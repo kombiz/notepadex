@@ -1380,11 +1380,15 @@ fn load_all(app: &mut App, npp: HWND) {
     }
     notify_npp(app, NPPN_TBMODIFICATION, 0);
     notify_npp(app, NPPN_READY, 0);
-    // -pluginMessage: idFrom points at the text (UTF-16), as in Notepad++
     if let Some(message) = super::PLUGIN_MESSAGE.get() {
-        let wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
-        notify_npp(app, NPPN_CMDLINEPLUGINMSG, wide.as_ptr() as usize);
+        plugin_message(app, message);
     }
+}
+
+/// `-pluginMessage`: idFrom points at the text (UTF-16), as in Notepad++.
+pub fn plugin_message(app: &mut App, message: &str) {
+    let wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    notify_npp(app, NPPN_CMDLINEPLUGINMSG, wide.as_ptr() as usize);
 }
 
 /// Tells every plugin `n` (beNotified).
@@ -1416,6 +1420,25 @@ fn notify_sci(app: &mut App, view: usize, mut n: ScNotification) {
     };
     n.nmhdr.hwnd_from = sci;
     notify(app, &mut n);
+}
+
+/// What happened to a completion list or a call tip.
+pub fn notify_popup(app: &mut App, view: usize, n: &super::popup::Notice) {
+    let text = n
+        .text
+        .as_ref()
+        .map(|t| std::ffi::CString::new(t.as_str()).unwrap_or_default());
+    let mut scn = ScNotification::new(std::ptr::null_mut(), 0, n.code);
+    scn.position = n.position;
+    scn.ch = n.ch;
+    scn.list_type = n.list_type;
+    scn.list_completion_method = n.method as i32;
+    scn.w_param = n.list_type as usize;
+    if let Some(t) = &text {
+        scn.text = t.as_ptr() as *const u8;
+        scn.l_param = n.position;
+    }
+    notify_sci(app, view, scn);
 }
 
 /// Calls `messageProc` of every plugin; the first that answers wins.
@@ -1477,9 +1500,11 @@ pub fn frame(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
         app.npp.seen.dark = app.theme.is_dark();
     }
     if app.npp.host.is_none() {
+        super::popups_frame(app, &mut super::tell);
         return;
     }
     changes(app);
+    super::popups_frame(app, &mut super::tell);
     toolbar_textures(app, ctx);
     // the Scintilla windows have the size of the views: plugins measure
     // them (ComparePlus' NavBar divides by their height)
@@ -1488,9 +1513,13 @@ pub fn frame(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
     place_views(app, rects, ctx.pixels_per_point());
     // what is typed this frame, for SCN_CHARADDED once the editor has it
     let eol = app.tabs[app.active.min(app.tabs.len() - 1)].doc.eol;
+    let held = &app.tabs[app.active.min(app.tabs.len() - 1)]
+        .view
+        .popups
+        .held;
     app.npp.typed = ctx.input(|i| {
         let mut typed = Vec::new();
-        for e in &i.events {
+        for e in held.iter().chain(&i.events) {
             match e {
                 egui::Event::Text(t) => typed.extend(t.chars()),
                 egui::Event::Key {
@@ -1669,7 +1698,21 @@ fn changes(app: &mut App) {
 /// `SCN_MODIFIED` for the edits of the documents the views show, and
 /// `SCN_CHARADDED` for what was typed into them.
 fn modified(app: &mut App) {
-    let typed = std::mem::take(&mut app.npp.typed);
+    let mut typed = std::mem::take(&mut app.npp.typed);
+    // what waits for a chosen entry to be written is not typed yet
+    let held = &app.tabs[app.active.min(app.tabs.len() - 1)]
+        .view
+        .popups
+        .held;
+    for e in held {
+        if let egui::Event::Text(t) = e {
+            for c in t.chars() {
+                if let Some(at) = typed.iter().rposition(|x| *x == c) {
+                    typed.remove(at);
+                }
+            }
+        }
+    }
     for view in 0..2 {
         let Some(i) = crate::views::shown(app, view == 1) else {
             continue;
@@ -1715,7 +1758,9 @@ fn modified(app: &mut App) {
                 if inserted.contains(c) {
                     let mut n = ScNotification::new(std::ptr::null_mut(), 0, SCN_CHARADDED);
                     n.ch = c as i32;
+                    app.npp.views[view].char_added = true;
                     notify_sci(app, view, n);
+                    app.npp.views[view].char_added = false;
                 }
             }
         }
@@ -1753,9 +1798,18 @@ pub fn menu(app: &App, ui: &mut egui::Ui, clicked: &mut Option<i32>) {
     menu_items(app, h.plugins_menu, ui, clicked);
 }
 
-fn menu_items(app: &App, menu: HMENU, ui: &mut egui::Ui, clicked: &mut Option<i32>) {
+/// An entry of a menu of the host.
+struct HostItem {
+    /// Without its mnemonic and its shortcut; empty for a separator.
+    label: String,
+    keys: Option<String>,
+    info: MENUITEMINFOW,
+}
+
+fn host_items(menu: HMENU) -> Vec<HostItem> {
     // SAFETY: reading a menu of the host (or one a plugin added to it).
     let n = unsafe { GetMenuItemCount(menu) };
+    let mut out = Vec::new();
     for i in 0..n.max(0) as u32 {
         let mut text = [0u16; 256];
         // SAFETY: as above; the text buffer is as long as cch says.
@@ -1768,20 +1822,63 @@ fn menu_items(app: &App, menu: HMENU, ui: &mut egui::Ui, clicked: &mut Option<i3
             if GetMenuItemInfoW(menu, i, 1, &mut info) == 0 {
                 continue;
             }
+            // the buffer ends with this turn of the loop
+            info.dwTypeData = std::ptr::null_mut();
             info
         };
-        if info.fType & MFT_SEPARATOR != 0 {
-            ui.separator();
-            continue;
-        }
         let len = text.iter().position(|c| *c == 0).unwrap_or(text.len());
         let full = String::from_utf16_lossy(&text[..len]);
         // "Name\tCtrl+Alt+K": the shortcut after a tab
         let (label, keys) = match full.split_once('\t') {
-            Some((a, b)) => (a.to_string(), Some(b.to_string())),
-            None => (full, None),
+            Some((a, b)) => (a, Some(b.to_string())),
+            None => (full.as_str(), None),
         };
-        let label = nex_rc::strip_mnemonic(&label);
+        out.push(HostItem {
+            label: nex_rc::strip_mnemonic(label),
+            keys,
+            info,
+        });
+    }
+    out
+}
+
+/// The commands of the plugins, for the command palette.
+pub fn palette_entries(app: &App) -> Vec<(String, i32)> {
+    fn walk(menu: HMENU, path: &str, out: &mut Vec<(String, i32)>) {
+        for item in host_items(menu) {
+            if item.info.fType & MFT_SEPARATOR != 0 {
+                continue;
+            }
+            let label = format!("{path}: {}", item.label);
+            if item.info.hSubMenu.is_null() {
+                out.push((label, item.info.wID as i32));
+            } else {
+                walk(item.info.hSubMenu, &label, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(h) = app.npp.host.as_ref().filter(|h| !h.plugins.is_empty()) {
+        walk(h.plugins_menu, "NPP Plug-Ins", &mut out);
+    }
+    out
+}
+
+/// The plugin and the name of a command, as the plugin gave them.
+pub fn command_name(app: &App, id: i32) -> Option<String> {
+    let h = app.npp.host.as_ref()?;
+    let (_, pi, fi) = h.commands.iter().find(|(c, ..)| *c == id)?;
+    let p = &h.plugins[*pi];
+    let name = nex_rc::strip_mnemonic(&item_name(&p.funcs()[*fi].name));
+    Some(format!("NPP Plug-Ins: {}: {name}", p.name))
+}
+
+fn menu_items(app: &App, menu: HMENU, ui: &mut egui::Ui, clicked: &mut Option<i32>) {
+    for HostItem { label, keys, info } in host_items(menu) {
+        if info.fType & MFT_SEPARATOR != 0 {
+            ui.separator();
+            continue;
+        }
         if !info.hSubMenu.is_null() {
             ui.scroll_menu_button(label, |ui| menu_items(app, info.hSubMenu, ui, clicked));
             continue;

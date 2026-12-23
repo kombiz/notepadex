@@ -2,9 +2,10 @@
 
 use super::results::{self, Browse, Tab};
 use super::saved::{self, Saved, Settings};
-use super::windows::{self, Ask, Edit, EditAct};
+use super::windows::{self, Ask, Edit, EditAct, Review, ReviewAct};
 use super::*;
 use crate::agent::secrets;
+use crate::motion::UiExt as _;
 use crate::panels::Panel;
 use crate::scroll_menu::{ResponseExt as _, UiExt as _};
 use egui::{pos2, vec2, Align2, Context, FontId, Rect, RichText, Sense};
@@ -33,6 +34,8 @@ enum Job {
     Script(Vec<Statement>),
     /// The rows of results tab `.0`.
     Browse(u64),
+    /// The changes of results tab `.0`, and its table.
+    Apply(u64, String),
     /// A whole table, into a file.
     Export {
         path: PathBuf,
@@ -117,6 +120,9 @@ pub struct Database {
     opened: Option<String>,
     removing: Option<String>,
     value: Option<(String, String)>,
+    review: Option<Review>,
+    /// The tab whose changes are to be discarded, and whether it closes.
+    discarding: Option<(u64, bool)>,
 }
 
 /// What was clicked, done after the panel is drawn.
@@ -140,6 +146,11 @@ enum Act {
     Stop,
     Go(u64, usize),
     CloseTab(u64),
+    /// The SQL of a tab's changes, to look at and commit.
+    Review(u64),
+    /// Runs what was reviewed.
+    Apply,
+    Discard(u64),
     Export(u64, Format, Target),
     Rows(usize),
 }
@@ -279,6 +290,15 @@ impl Database {
         for job in jobs.into_values() {
             match job {
                 Job::Browse(_) => {}
+                Job::Apply(tab, table) => {
+                    // it may have ended while it committed
+                    let text = format!("{why} It is not known whether the changes to {table} were made: look at the table before you commit them again.");
+                    self.say(Level::Error, format!("{title}: {text}"), None);
+                    if let Some(r) = self.review.as_mut().filter(|r| r.tab == tab) {
+                        r.running = false;
+                        r.error = Some(text);
+                    }
+                }
                 Job::Script(_) => {
                     self.say(Level::Error, format!("{title}: {why}"), None);
                     self.active = None;
@@ -295,12 +315,24 @@ impl Database {
     /// Reads the rows of a table's tab.
     fn load(&mut self, tab: u64) {
         let rows = Limit::rows(results::PAGE);
+        let id = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .map(|t| t.conn.clone());
+        let read_only = id
+            .and_then(|id| self.saved(&id))
+            .is_some_and(|s| s.config.read_only);
         let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) else {
             return;
         };
         let (Some(b), Some(o)) = (&mut t.browse, self.open.get_mut(&t.conn)) else {
             return;
         };
+        // what is not committed yet belongs to the rows shown
+        if !t.changes.is_empty() {
+            return;
+        }
         t.busy = true;
         t.error = None;
         // its primary key first: the order of the pages
@@ -317,6 +349,23 @@ impl Database {
                 .map(|c| c.name.clone())
                 .collect();
         }
+        t.columns = d
+            .as_ref()
+            .map_or_else(|_| Vec::new(), |d| d.columns.clone());
+        let is_view = o.schema.iter().flatten().any(|n| {
+            n.name == b.schema
+                && n.tables
+                    .iter()
+                    .any(|x| x.name == b.table && x.kind == TableKind::View)
+        });
+        t.locked = if read_only {
+            Some("The connection is read-only.".into())
+        } else if is_view {
+            Some("The rows of a view cannot be changed here.".into())
+        } else {
+            let e = d.as_ref().err();
+            e.map(|e| format!("The columns of the table are not known: {e}"))
+        };
         match b.query(o.kind, false) {
             Ok(q) => {
                 t.sql = q.clone();
@@ -450,6 +499,8 @@ impl Database {
                         }
                         self.active = None;
                     }
+                    // has an event of its own
+                    Job::Apply(..) => {}
                     Job::Script(list) => {
                         let Some(s) = list.get(index).cloned() else {
                             return;
@@ -458,6 +509,17 @@ impl Database {
                         self.statement(id, kind, s, seconds, result);
                     }
                 }
+            }
+            Event::Applied {
+                run,
+                seconds,
+                result,
+            } => {
+                let Some(Job::Apply(tab, table)) = o.jobs.get(&run) else {
+                    return;
+                };
+                let (tab, table) = (*tab, table.clone());
+                self.applied(tab, table, seconds, result);
             }
             Event::Done {
                 run,
@@ -478,6 +540,144 @@ impl Database {
                     }
                 }
             }
+        }
+    }
+
+    /// The changes of a tab were made, or none of them.
+    fn applied(
+        &mut self,
+        tab: u64,
+        table: String,
+        seconds: f32,
+        result: Result<Vec<String>, nex_db::ApplyError>,
+    ) {
+        let review = self.review.take_if(|r| r.tab == tab);
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+            t.busy = false;
+            if result.is_ok() {
+                t.discard();
+            }
+        }
+        match result {
+            Ok(messages) => {
+                for m in messages {
+                    self.say(Level::Info, m, None);
+                }
+                let (n, open) = review.map_or((0, false), |r| (r.sql.len(), r.in_transaction));
+                let rows = match n {
+                    0 => "rows".to_string(),
+                    1 => "1 row".to_string(),
+                    n => format!("{n} rows"),
+                };
+                let open = if open {
+                    ", in the open transaction"
+                } else {
+                    ""
+                };
+                self.say(
+                    Level::Good,
+                    format!("{seconds:.3} s, {rows} of {table} changed{open}"),
+                    None,
+                );
+                self.load(tab);
+            }
+            Err(e) => {
+                let mut text = e.message;
+                if let Some(s) = e.index.and_then(|i| review.as_ref()?.sql.get(i)) {
+                    text = format!("{text}\n    {}", one_line(s, 200));
+                }
+                self.say(
+                    Level::Error,
+                    format!("No change was made to {table}: {text}"),
+                    None,
+                );
+                self.review = review.map(|r| Review {
+                    running: false,
+                    error: Some(text),
+                    ..r
+                });
+            }
+        }
+    }
+
+    /// Shows the SQL of a tab's changes.
+    fn start_review(&mut self, tab: u64) {
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) else {
+            return;
+        };
+        if !t.finish(None) || !t.changed() || t.busy {
+            return;
+        }
+        let sql = match t.statements() {
+            Ok(sql) => sql,
+            Err(e) => {
+                t.note = Some(e);
+                return;
+            }
+        };
+        let (conn, table) = (t.conn.clone(), t.title.clone());
+        self.review = Some(Review {
+            tab,
+            table,
+            on: self.title(&conn),
+            sql,
+            in_transaction: self.open.get(&conn).is_some_and(|o| o.in_transaction),
+            running: false,
+            error: None,
+        });
+    }
+
+    /// Runs the SQL that was reviewed.
+    fn apply(&mut self, ctx: &Context) {
+        let Some(r) = self.review.as_ref().filter(|r| !r.running) else {
+            return;
+        };
+        let tab = r.tab;
+        let Some(id) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .map(|t| t.conn.clone())
+        else {
+            self.review = None;
+            return;
+        };
+        if !self.connect(ctx, &id, Some(Act::Apply)) {
+            return;
+        }
+        let (Some(o), Some(r), Some(t)) = (
+            self.open.get_mut(&id),
+            self.review.as_mut(),
+            self.tabs.iter_mut().find(|t| t.id == tab),
+        ) else {
+            return;
+        };
+        // one was started or ended since: what the window says must be so
+        if r.in_transaction != o.in_transaction {
+            r.in_transaction = o.in_transaction;
+            r.error = Some(
+                if o.in_transaction {
+                    "A transaction was started meanwhile."
+                } else {
+                    "The open transaction has ended."
+                }
+                .into(),
+            );
+            return;
+        }
+        r.running = true;
+        r.error = None;
+        t.busy = true;
+        t.error = None;
+        let run = o.conn.apply(r.sql.clone());
+        o.jobs.insert(run, Job::Apply(tab, r.table.clone()));
+    }
+
+    fn close_tab(&mut self, id: u64) {
+        self.tabs.retain(|t| t.id != id);
+        self.review.take_if(|r| r.tab == id);
+        if self.active == Some(id) {
+            self.active = self.tabs.last().map(|t| t.id);
         }
     }
 
@@ -798,11 +998,15 @@ fn act(app: &mut App, ctx: &Context, what: Act) {
         }
         Act::CloseTab(id) => {
             let db = &mut app.database;
-            db.tabs.retain(|t| t.id != id);
-            if db.active == Some(id) {
-                db.active = db.tabs.last().map(|t| t.id);
+            if db.tabs.iter().any(|t| t.id == id && t.changed()) {
+                db.discarding = Some((id, true));
+            } else {
+                db.close_tab(id);
             }
         }
+        Act::Review(id) => app.database.start_review(id),
+        Act::Apply => app.database.apply(ctx),
+        Act::Discard(id) => app.database.discarding = Some((id, false)),
         Act::Export(tab, format, to) => export(app, ctx, tab, format, to),
         Act::Rows(n) => app.database.update(|s| s.rows = n),
     }
@@ -962,6 +1166,56 @@ pub fn frame(app: &mut App, ctx: &Context) {
         }
     }
     windows(app, ctx);
+    change_windows(app, ctx);
+}
+
+/// The windows of a table's changes.
+fn change_windows(app: &mut App, ctx: &Context) {
+    let db = &mut app.database;
+    let edited = db.tabs.iter_mut().find_map(|t| {
+        let e = t.editing.as_mut().filter(|e| e.window)?;
+        let name = &t.set.columns[e.column].name;
+        let done = windows::edit_value(ctx, name, e, t.note.as_deref());
+        Some((done?, t))
+    });
+    match edited {
+        Some((true, t)) => {
+            t.finish(None);
+        }
+        Some((false, t)) => {
+            t.editing = None;
+            t.note = None;
+        }
+        None => {}
+    }
+    if let Some((id, close)) = db.discarding {
+        let t = db.tabs.iter_mut().find(|t| t.id == id);
+        match t.map(|t| (windows::discard(ctx, &t.title, t.changes.len()), t)) {
+            Some((None, _)) => {}
+            Some((Some(true), t)) => {
+                t.discard();
+                db.review.take_if(|r| r.tab == id);
+                if close {
+                    db.close_tab(id);
+                }
+                db.discarding = None;
+            }
+            _ => db.discarding = None,
+        }
+    }
+    match db.review.as_ref().and_then(|r| windows::review(ctx, r)) {
+        Some(ReviewAct::Commit) => act(app, ctx, Act::Apply),
+        Some(ReviewAct::Close) => db.review = None,
+        Some(ReviewAct::Document) => {
+            let text = db.review.as_ref().map(Review::text).unwrap_or_default();
+            let id = db.review.as_ref().map(|r| r.tab);
+            let conn = db.tabs.iter().find(|t| Some(t.id) == id);
+            if let Some(conn) = conn.map(|t| t.conn.clone()) {
+                act(app, ctx, Act::NewDocument(conn, text));
+            }
+        }
+        None => {}
+    }
 }
 
 fn windows(app: &mut App, ctx: &Context) {
@@ -1016,6 +1270,13 @@ fn windows(app: &mut App, ctx: &Context) {
         if !windows::value(ctx, name, text) {
             db.value = None;
         }
+    }
+}
+
+impl Database {
+    /// A statement runs on one of the connections.
+    pub fn is_running(&self) -> bool {
+        self.open.values().any(|o| o.conn.is_running())
     }
 }
 
@@ -1154,7 +1415,7 @@ fn bar(db: &mut Database, ui: &mut Ui, doc: Option<u64>, acts: &mut Vec<Act>) {
         let found = list.iter().find(|(i, _)| i == id);
         found.map_or("", |(_, t)| t.as_str())
     };
-    let running = db.open.values().any(|o| o.conn.is_running());
+    let running = db.is_running();
     ui.horizontal_wrapped(|ui| {
         ui.scroll_menu_button("New ⏷", |ui| {
             for (label, a) in [
@@ -1213,7 +1474,7 @@ fn bar(db: &mut Database, ui: &mut Ui, doc: Option<u64>, acts: &mut Vec<Act>) {
             .response
             .on_hover_text("The most rows shown of a statement");
         if running {
-            ui.spinner();
+            ui.busy();
         }
         if let Some(id) = target.filter(|id| db.open.get(id).is_some_and(|o| o.in_transaction)) {
             ui.label(RichText::new("Transaction open").strong());
@@ -1667,32 +1928,45 @@ fn results_ui(db: &mut Database, ui: &mut Ui, t: &crate::theme::Theme, acts: &mu
         });
     ui.separator();
     let active = db.active;
+    let reviewed = db.review.as_ref().map(|r| r.tab);
     let Some(tab) = db.tabs.iter_mut().find(|x| Some(x.id) == active) else {
         messages(db, ui, t, acts);
         return;
     };
+    // the SQL in review is of the changes as they are
+    let editable = tab.browse.is_some()
+        && tab.locked.is_none()
+        && !tab.busy
+        && reviewed != Some(tab.id)
+        && !tab.set.columns.is_empty();
+    let changed = tab.changed();
     ui.horizontal_wrapped(|ui| {
         let id = tab.id;
         match &mut tab.browse {
             Some(b) => {
                 ui.label("WHERE");
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut b.typed)
-                        .hint_text("a condition, then Enter")
-                        .desired_width(220.0),
-                );
+                let field = egui::TextEdit::singleline(&mut b.typed)
+                    .hint_text("a condition, then Enter")
+                    .desired_width(220.0);
+                let r = ui
+                    .add_enabled(!changed, field)
+                    .on_disabled_hover_text(results::CHANGES_FIRST);
                 if r.lost_focus() && b.typed != b.filter {
                     b.filter = b.typed.clone();
                     b.page = 0;
                     acts.push(Act::Reload(id));
                 }
-                if ui.button("Refresh").clicked() {
+                if ui
+                    .add_enabled(!changed, egui::Button::new("Refresh"))
+                    .on_disabled_hover_text(results::CHANGES_FIRST)
+                    .clicked()
+                {
                     acts.push(Act::Reload(id));
                 }
                 let more = tab.set.truncated;
                 for (label, on, next) in [("Previous", b.page > 0, false), ("Next", more, true)] {
                     if ui
-                        .add_enabled(on && !tab.busy, egui::Button::new(label))
+                        .add_enabled(on && !tab.busy && !changed, egui::Button::new(label))
                         .clicked()
                     {
                         b.page = if next { b.page + 1 } else { b.page - 1 };
@@ -1723,8 +1997,40 @@ fn results_ui(db: &mut Database, ui: &mut Ui, t: &crate::theme::Theme, acts: &mu
                 });
             }
         });
+        if table && !tab.set.columns.is_empty() {
+            let add = ui.add_enabled(editable, egui::Button::new("Add Row"));
+            let add = match &tab.locked {
+                Some(why) => add.on_disabled_hover_text(why),
+                None => add,
+            };
+            if add.clicked() {
+                tab.add_row();
+            }
+        }
+        if changed {
+            let n = tab.changes.len();
+            let label = format!("Commit Changes ({n})...");
+            if ui
+                .add_enabled(editable, egui::Button::new(label))
+                .on_hover_text("Look at the SQL of the changes, then run it")
+                .clicked()
+            {
+                acts.push(Act::Review(id));
+            }
+            if ui
+                .add_enabled(editable, egui::Button::new("Discard..."))
+                .clicked()
+            {
+                acts.push(Act::Discard(id));
+            }
+        }
+        if editable && !tab.keyed() {
+            ui.weak("No primary key").on_hover_text(
+                "Rows can only be added: without a primary key a row cannot be told from others.",
+            );
+        }
         if tab.busy {
-            ui.spinner();
+            ui.busy();
         } else if !tab.set.columns.is_empty() {
             let mut s = tab.summary();
             if !tab.filter.is_empty() {
@@ -1736,7 +2042,11 @@ fn results_ui(db: &mut Database, ui: &mut Ui, t: &crate::theme::Theme, acts: &mu
     if let Some(e) = &tab.error {
         ui.colored_label(t.error, e);
     }
-    match results::grid(ui, tab, t.dim_text) {
+    // a window shows it too
+    if let Some(m) = &tab.note {
+        ui.colored_label(t.error, m);
+    }
+    match results::grid(ui, tab, t, editable) {
         Some(results::Act::Reload) => acts.push(Act::Reload(tab.id)),
         Some(results::Act::ShowValue(name, text)) => db.value = Some((name, text)),
         None => {}

@@ -11,7 +11,9 @@ mod agent;
 #[path = "agent/web.rs"]
 mod agent;
 mod ai_complete;
+mod api_list;
 mod app;
+mod appimage;
 mod autocomplete;
 // Measures the program (bench/run.py): the desktop app.
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,12 +27,7 @@ mod canvas;
 mod chrome;
 mod clipper;
 mod cloud;
-// File > Collaborate: sessions between desktop apps.
 mod cmdline;
-#[cfg(not(target_arch = "wasm32"))]
-mod collab;
-#[cfg(target_arch = "wasm32")]
-#[path = "collab_web.rs"]
 mod collab;
 mod commands;
 mod compare;
@@ -43,6 +40,7 @@ mod data_view;
 mod database;
 mod debugger;
 mod devcontainer;
+mod diagram;
 mod dialog;
 mod dialog_ops;
 mod dialogs;
@@ -62,12 +60,17 @@ mod ext_host;
 mod ext_labels;
 mod ext_tools;
 mod extensions;
+mod field_keys;
 mod file_finder;
 mod file_icons;
 mod file_ops;
 mod file_prefs;
+mod file_search;
 mod file_watch;
 mod find;
+// its options by name are for scripts, which the web app has not
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod find_macro;
 mod find_ops;
 mod fold;
 mod fold_lang;
@@ -86,6 +89,7 @@ mod function_list;
 mod git;
 mod hash;
 mod helix;
+mod help;
 mod hex_view;
 mod hierarchy;
 mod http_client;
@@ -98,6 +102,7 @@ mod kanban;
 mod keymap;
 mod lang_prefs;
 mod links;
+mod live_blocks;
 mod live_images;
 mod live_markdown;
 mod local_history;
@@ -108,6 +113,8 @@ mod lsp_ui;
 mod macros;
 mod markdown;
 mod mcp;
+mod md_bar;
+mod md_format;
 mod md_images;
 mod md_math;
 mod md_mermaid;
@@ -115,6 +122,8 @@ mod md_table;
 mod menu_state;
 mod merge;
 mod minimap;
+mod monitor;
+mod motion;
 mod multibuffer;
 mod multiwindow;
 mod native_lang;
@@ -133,12 +142,14 @@ mod os_window;
 mod outside;
 mod pace;
 mod palette;
+mod palette_live;
 mod panels;
 mod pdf_view;
 mod platform;
 mod plugins_admin;
 mod prefs;
 mod prefs_window;
+mod preload;
 mod print;
 mod print_pdf;
 mod print_ui;
@@ -149,6 +160,7 @@ mod profiles;
 mod python_env;
 mod remote;
 mod repl;
+mod replace_files;
 mod resources;
 mod script_fonts;
 mod scripts;
@@ -170,6 +182,10 @@ mod structural;
 mod styler;
 mod switcher;
 mod syntax;
+#[cfg(not(target_arch = "wasm32"))]
+mod syntax_behind;
+mod syntax_errors;
+mod syntax_window;
 mod tables;
 mod tasks;
 mod terminal;
@@ -178,11 +194,13 @@ mod textops;
 mod theme;
 mod todo;
 mod tool_panels;
+mod toolbar;
 mod tray;
 mod typing;
 mod udl;
 #[cfg(test)]
 mod uitest;
+mod umlet;
 mod update;
 mod view_ops;
 mod views;
@@ -190,12 +208,16 @@ mod vim;
 mod which_key;
 mod wiki;
 mod window_prefs;
+#[cfg(not(target_arch = "wasm32"))]
+mod workers;
 mod wrap;
 mod wrap_column;
 mod zed_theme;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    #[cfg(target_os = "linux")]
+    appimage::start();
     // `--mcp-stdio`: the MCP server for Claude Desktop and other clients
     // that talk over standard input and output (see mcp/bridge.rs)
     if std::env::args_os()
@@ -204,8 +226,16 @@ fn main() -> eframe::Result {
     {
         std::process::exit(mcp::bridge::run());
     }
+    // `-action=convert`: UMLet diagrams to other formats, as UMLet does
+    if let Some(code) = umlet::cli::run(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // NotepadEX started by ssh as its SSH_ASKPASS (File > Open from Server)
     if let Some(code) = sftp::askpass() {
+        std::process::exit(code);
+    }
+    // started by the NotepadEX that was quit, to update it
+    if let Some(code) = update::helper() {
         std::process::exit(code);
     }
     startup::begin();
@@ -237,12 +267,15 @@ fn main() -> eframe::Result {
         resources::npp();
     });
 
+    let stored = config::read();
+    // Preferences > MISC. > Disable all animations
+    motion::startup(&stored);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("NotepadEX")
         .with_app_id("notepadex")
         // NotepadEX draws its own title bar (see chrome.rs), unless
         // Preferences > Title Bar > "Use the system's title bar".
-        .with_decorations(window_prefs::stored_native_titlebar(&config::read()))
+        .with_decorations(window_prefs::stored_native_titlebar(&stored))
         .with_resizable(true)
         .with_inner_size([1100.0, 700.0])
         .with_min_inner_size([320.0, 200.0]);
@@ -287,6 +320,7 @@ fn main() -> eframe::Result {
             {
                 multiwindow::receive_tab(&mut app, tab, None);
             }
+            app.windows.place = window.pos_px;
             let mut app = Box::new(app);
             // Notepad++ plugins send messages between frames too
             npp::register(&mut app);
@@ -318,13 +352,17 @@ fn main() {
             .and_then(|d| d.get_element_by_id("notepadex"))
             .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
             .expect("the page has no <canvas id=\"notepadex\">");
-        let result = eframe::WebRunner::new()
+        // the documents of the last visit
+        platform::web_store::load().await;
+        let runner = eframe::WebRunner::new();
+        let result = runner
             .start(
                 canvas,
                 eframe::WebOptions::default(),
                 Box::new(|cc| Ok(Box::new(app::App::new(cc, Default::default())))),
             )
             .await;
+        platform::started(runner);
         // The page shows a loading note until the app is up, and the error
         // when it could not start.
         let event = match &result {
