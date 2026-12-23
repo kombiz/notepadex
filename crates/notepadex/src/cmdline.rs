@@ -297,6 +297,77 @@ pub fn saving_forbidden(app: &App) -> bool {
     app.cmdline.full_read_only == Some(true)
 }
 
+/// `-openFoldersAsWorkspace`: folders go to the Folder as Workspace panel.
+pub const FOLDERS_AS_WORKSPACE: &str = "-openFoldersAsWorkspace";
+
+/// Opens the files another launch handed over, with those of its switches
+/// that are about the files, as Notepad++ does. The others are about a
+/// window or a run, and this one goes on as it is.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn handed_over(app: &mut App, files: &[PathBuf], switches: &[String]) {
+    let mut all = Options::default();
+    for switch in switches {
+        all.take(switch, &mut || None);
+    }
+    let options = Options {
+        line: all.line,
+        column: all.column,
+        position: all.position,
+        language: all.language,
+        udl: all.udl,
+        monitor: all.monitor,
+        read_only: all.read_only,
+        open_session: all.open_session,
+        ..Default::default()
+    };
+    let folders = switches.iter().any(|s| s == FOLDERS_AS_WORKSPACE);
+    open(app, &options, files, folders);
+}
+
+/// Opens `files` and applies the switches that are about files. Returns
+/// the tabs.
+fn open(app: &mut App, o: &Options, files: &[PathBuf], folders_as_workspace: bool) -> Vec<u64> {
+    let mut opened = Vec::new();
+    for f in files {
+        #[cfg(not(target_arch = "wasm32"))]
+        if folders_as_workspace && f.is_dir() {
+            crate::file_finder::add_folder(app, f.clone());
+            continue;
+        }
+        let _ = folders_as_workspace;
+        if o.open_session {
+            match std::fs::read_to_string(f) {
+                Ok(xml) => {
+                    crate::file_ops::open_session(app, &xml);
+                }
+                Err(e) => app
+                    .dialogs
+                    .message("Could not load session", format!("{}: {e}", f.display())),
+            }
+            continue;
+        }
+        let front = |app: &App| app.tabs.get(app.active).map(|t| t.id);
+        let before = front(app);
+        app.open_path(f);
+        // a file that does not open leaves another document in front
+        let path = nex_core::fs::canonicalize(f).unwrap_or_else(|_| f.clone());
+        let path = nex_core::wsl::normalize(&path);
+        if let Some(t) = app.tabs.get(app.active) {
+            let own = front(app) != before || t.doc.path.as_ref() == Some(&path);
+            if own && t.doc.path.is_some() {
+                opened.push(t.id);
+            }
+        }
+    }
+    for id in &opened {
+        let Some(i) = app.tabs.iter().position(|t| t.id == *id) else {
+            continue;
+        };
+        apply_to_tab(app, o, i);
+    }
+    opened
+}
+
 /// Opens what the command line names and applies its switches: called
 /// once at startup, after the session is restored.
 pub fn startup(
@@ -322,38 +393,7 @@ pub fn startup(
         }
     }
     let files = expand(files.to_vec(), o.recursive);
-    let mut opened = Vec::new();
-    for f in &files {
-        #[cfg(not(target_arch = "wasm32"))]
-        if folders_as_workspace && f.is_dir() {
-            crate::file_finder::add_folder(app, f.clone());
-            continue;
-        }
-        let _ = folders_as_workspace;
-        if o.open_session {
-            match std::fs::read_to_string(f) {
-                Ok(xml) => {
-                    crate::file_ops::open_session(app, &xml);
-                }
-                Err(e) => app
-                    .dialogs
-                    .message("Could not load session", format!("{}: {e}", f.display())),
-            }
-            continue;
-        }
-        app.open_path(f);
-        if let Some(t) = app.tabs.get(app.active) {
-            if t.doc.path.is_some() {
-                opened.push(t.id);
-            }
-        }
-    }
-    for id in &opened {
-        let Some(i) = app.tabs.iter().position(|t| t.id == *id) else {
-            continue;
-        };
-        apply_to_tab(app, o, i);
-    }
+    let opened = open(app, o, &files, folders_as_workspace);
     if o.always_on_top && !app.modes.always_on_top {
         app.pending_commands
             .push(crate::resources::cmd::IDM_VIEW_ALWAYSONTOP);

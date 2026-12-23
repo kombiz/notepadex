@@ -29,6 +29,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 pub struct Request {
     /// Absolute paths of the files to open.
     pub files: Vec<String>,
+    /// The switches of the command line that say how (`-n50`, `-ro`).
+    pub switches: Vec<String>,
 }
 
 pub struct Listener {
@@ -149,12 +151,16 @@ fn read_request(stream: TcpStream, token: &str) -> Option<(Request, TcpStream)> 
     if v["token"].as_str() != Some(token) {
         return None;
     }
-    let files = v["files"]
-        .as_array()?
-        .iter()
-        .filter_map(|f| f.as_str().map(str::to_owned))
-        .collect();
-    Some((Request { files }, stream))
+    let strings = |list: &Vec<Value>| -> Vec<String> {
+        let strings = list.iter().filter_map(|f| f.as_str());
+        strings.map(str::to_owned).collect()
+    };
+    let request = Request {
+        files: strings(v["files"].as_array()?),
+        // (an older version sends none)
+        switches: v["switches"].as_array().map(strings).unwrap_or_default(),
+    };
+    Some((request, stream))
 }
 
 /// Hands `request` to the running NotepadEX of `dir`. False when none runs
@@ -181,7 +187,12 @@ pub fn hand_over(dir: &Path, request: &Request) -> bool {
     };
     let _ = stream.set_read_timeout(Some(TIMEOUT));
     let _ = stream.set_write_timeout(Some(TIMEOUT));
-    let message = json!({ "token": token, "files": request.files }).to_string() + "\n";
+    let message = json!({
+        "token": token,
+        "files": request.files,
+        "switches": request.switches,
+    });
+    let message = message.to_string() + "\n";
     if stream.write_all(message.as_bytes()).is_err() {
         return false;
     }
@@ -210,6 +221,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let request = Request {
             files: vec!["/a.txt".into(), "/b c.txt".into()],
+            switches: vec!["-n50".into(), "-udl=my language".into()],
         };
         assert!(!hand_over(&dir, &request), "nothing runs yet");
 
