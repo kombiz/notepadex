@@ -96,8 +96,9 @@ pub struct CallTip {
     /// The parameter the caret is in, as a char range of the current
     /// signature (from a language server's signature help).
     pub param: Option<(usize, usize)>,
-    /// Made by crate::autocomplete, not by a language server.
-    pub local: bool,
+    /// What it is of, when crate::autocomplete made it and no language
+    /// server.
+    pub own: Option<crate::autocomplete::Hint>,
 }
 
 /// Folding ranges from a server (first and last line) for a document

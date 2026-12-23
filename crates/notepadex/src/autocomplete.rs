@@ -31,16 +31,18 @@ pub struct AutoComplete {
     at: (u64, u64, usize),
     /// What [`functions`] found for a language, by its name.
     functions: Option<(&'static str, Rc<Functions>)>,
-    /// The Function Parameters Hint on screen, when it was made here.
-    hint: Option<Hint>,
 }
 
-/// The signatures of the call the caret is in.
-#[derive(Debug)]
-struct Hint {
-    tab: u64,
-    call: Call,
-    overloads: Vec<Overload>,
+/// What a Function Parameters Hint made here is of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hint {
+    language: &'static str,
+    /// The calls the caret is in, the innermost first.
+    calls: Vec<Call>,
+    /// The one whose signatures are shown.
+    shown: usize,
+    /// The char ranges of the parameters in each signature, where known.
+    params: Vec<Option<Vec<(usize, usize)>>>,
 }
 
 /// An entry of the list, and whether it is a function.
@@ -574,20 +576,17 @@ struct Call {
     param: usize,
 }
 
-/// The call the caret is in. Looks at the lines before it, 30 at most, and
-/// passes over strings that end on their line.
-fn call_at(doc: &Document, caret: usize, syntax: &Syntax) -> Option<Call> {
+/// The calls the caret is in, the innermost first. Looks at the lines before
+/// it, 30 at most, and passes over strings that end on their line.
+fn calls_at(doc: &Document, caret: usize, syntax: &Syntax) -> Vec<Call> {
     /// What is open at the caret, from the outside in.
     enum Open {
         Call(Call),
         Group,
         Block,
     }
-    let line = doc.line_of(caret);
-    let mut from = doc.line_start(line.saturating_sub(30));
-    if caret - from > 4000 {
-        from = doc.line_start(line).max(caret.saturating_sub(4000));
-    }
+    let first = doc.line_of(caret).saturating_sub(30);
+    let from = doc.line_start(first).max(caret.saturating_sub(4000));
     let text: Vec<char> = doc.slice(from, caret).chars().collect();
     let in_name = |c: char| is_word_char(c) || syntax.name_chars.contains(c);
     let mut open = Vec::new();
@@ -611,20 +610,23 @@ fn call_at(doc: &Document, caret: usize, syntax: &Syntax) -> Option<Call> {
         } else if c == syntax.start {
             let before = text[..i].iter().rev().skip_while(|&&c| c == ' ');
             let full: Vec<char> = before.take_while(|&&c| in_name(c)).copied().collect();
-            let full_name: String = full.iter().rev().collect();
             let short = full.iter().take_while(|&&c| is_word_char(c)).count();
-            let name: String = full[..short].iter().rev().collect();
-            open.push(match full.is_empty() {
-                true => Open::Group,
-                false => Open::Call(Call {
+            // (Lua: in `a .. (` the points are no name)
+            open.push(match short {
+                0 => Open::Group,
+                _ => Open::Call(Call {
                     open: from + i,
-                    name,
-                    full_name,
+                    name: full[..short].iter().rev().collect(),
+                    full_name: full.iter().rev().collect(),
                     param: 0,
                 }),
             });
         } else if c == syntax.stop {
             open.pop_if(|o| !matches!(o, Open::Block));
+        } else if c == '[' {
+            open.push(Open::Group);
+        } else if c == ']' {
+            open.pop_if(|o| matches!(o, Open::Group));
         } else if c == '{' {
             open.push(Open::Block);
         } else if c == '}' {
@@ -640,12 +642,14 @@ fn call_at(doc: &Document, caret: usize, syntax: &Syntax) -> Option<Call> {
         }
         i += 1;
     }
-    // in brackets of their own: the call around them
-    while open.pop_if(|o| matches!(o, Open::Group)).is_some() {}
-    match open.pop() {
-        Some(Open::Call(call)) => Some(call),
-        _ => None,
-    }
+    let inside = open.into_iter().rev();
+    inside
+        .take_while(|o| !matches!(o, Open::Block))
+        .filter_map(|o| match o {
+            Open::Call(call) => Some(call),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Signatures of function `name` defined in `text`: `name(...)` after a
@@ -655,6 +659,9 @@ pub fn signatures(text: &str, name: &str) -> Vec<String> {
         "fn", "def", "function", "func", "sub", "proc", "void", "static",
     ];
     let mut out = Vec::new();
+    if name.is_empty() {
+        return out;
+    }
     let mut search = 0;
     while let Some(found) = text[search..].find(name) {
         let at = search + found;
@@ -726,93 +733,110 @@ fn wants_hint(app: &mut App, index: usize, typed: char) -> bool {
     typed == functions.syntax.start || (none && typed == functions.syntax.separator)
 }
 
-/// The hint on screen follows the caret: to the next parameter, to the call
-/// around it, and away.
+/// The hint on screen follows the caret: to the next parameter, into a call
+/// in the call and back, and away.
 fn follow_call(app: &mut App, index: usize) {
     let tab = &app.tabs[index];
     let Some(tip) = &tab.view.lsp.calltip else {
-        app.autocomplete.hint = None;
         return;
     };
-    if !tip.local {
+    let Some(hint) = &tip.own else {
+        // a language server's
         let away = tab.doc.sel.caret <= tip.open || tab.view.lsp.typed == Some(')');
         if away {
             app.tabs[index].view.lsp.calltip = None;
         }
         return;
-    }
-    let hint = app.autocomplete.hint.as_ref().filter(|h| h.tab == tab.id);
-    let Some(shown) = hint.map(|h| h.call.clone()) else {
-        // another document was shown since
-        return calltip(app);
     };
+    let hint = hint.clone();
     let syntax = functions(app).syntax.clone();
-    let tab = &app.tabs[index];
-    let call = call_at(&tab.doc, tab.doc.sel.caret, &syntax);
-    if call.as_ref() == Some(&shown) {
-        return;
+    let language = crate::lsp::language_of(app, index).name;
+    let tab = &mut app.tabs[index];
+    let calls = calls_at(&tab.doc, tab.doc.sel.caret, &syntax);
+    let place = |calls: &[Call]| -> Vec<(usize, String)> {
+        let place = |c: &Call| (c.open, c.full_name.clone());
+        calls.iter().map(place).collect()
+    };
+    if language != hint.language || place(&calls) != place(&hint.calls) {
+        return calltip(app);
     }
-    let same = |c: &Call| c.open == shown.open && c.full_name == shown.full_name;
-    match call {
-        Some(call) if same(&call) => {
-            let param = call.param;
-            if let Some(hint) = &mut app.autocomplete.hint {
-                hint.call = call;
-            }
-            show_param(app, index, param, true);
+    if calls != hint.calls {
+        let tip = tab.view.lsp.calltip.as_mut();
+        if let Some((tip, own)) = tip.and_then(|t| Some((t.current, t.own.as_mut()?))) {
+            own.calls = calls;
+            let fits = own.fitting(tip);
+            show_signature(&mut tab.view.lsp, fits);
         }
-        _ => calltip(app),
     }
 }
 
-/// Marks parameter `param` in the hint. `fitting`: goes to a signature that
-/// has it when the current one does not.
-fn show_param(app: &mut App, index: usize, param: usize, fitting: bool) {
-    let Some(hint) = &app.autocomplete.hint else {
-        return;
-    };
-    let Some(tip) = &mut app.tabs[index].view.lsp.calltip else {
-        return;
-    };
-    let has = |o: &Overload| (o.params.as_ref()).is_none_or(|p| param < p.len().max(1));
-    if fitting && !has(&hint.overloads[tip.current]) {
-        tip.current = hint.overloads.iter().position(has).unwrap_or(tip.current);
+impl Hint {
+    /// Signature `current`, or the first one that has the parameter the
+    /// caret is in when that one has not.
+    fn fitting(&self, current: usize) -> usize {
+        let param = self.calls[self.shown].param;
+        let has = |p: &Option<Vec<_>>| p.as_ref().is_none_or(|p| param < p.len().max(1));
+        if self.params.get(current).is_some_and(has) {
+            return current;
+        }
+        self.params.iter().position(has).unwrap_or(current)
     }
-    let params = hint.overloads[tip.current].params.as_ref();
-    tip.param = params.and_then(|p| p.get(param).copied());
 }
 
-/// Edit > Auto-Completion > Function Parameters Hint: the signatures the
-/// document defines, then those of the language.
+/// Shows signature `current` of a hint made here, with the parameter the
+/// caret is in marked.
+fn show_signature(view: &mut crate::lsp_ui::LspView, current: usize) {
+    let Some(tip) = &mut view.calltip else {
+        return;
+    };
+    tip.current = current;
+    if let Some(hint) = &tip.own {
+        let param = hint.calls[hint.shown].param;
+        let params = hint.params.get(current).and_then(|p| p.as_ref());
+        tip.param = params.and_then(|p| p.get(param).copied());
+    }
+}
+
+/// Edit > Auto-Completion > Function Parameters Hint: of the innermost call
+/// that has signatures, the ones the document defines, then those of the
+/// language.
 fn calltip(app: &mut App) {
     let index = app.active.min(app.tabs.len() - 1);
     let functions = functions(app);
+    let language = crate::lsp::language_of(app, index).name;
     let tab = &mut app.tabs[index];
     tab.view.lsp.calltip = None;
-    app.autocomplete.hint = None;
-    let Some(call) = call_at(&tab.doc, tab.doc.sel.caret, &functions.syntax) else {
-        return;
-    };
-    let own = signatures(&tab.doc.text(), &call.name);
-    let own = own.into_iter().map(|text| Overload { text, params: None });
-    let overloads: Vec<Overload> = own.chain(functions.overloads(&call)).collect();
-    if overloads.is_empty() {
+    let calls = calls_at(&tab.doc, tab.doc.sel.caret, &functions.syntax);
+    if calls.is_empty() {
         return;
     }
+    let text = tab.doc.text();
+    let of = |call: &Call| -> Vec<Overload> {
+        let own = signatures(&text, &call.name).into_iter();
+        let own = own.map(|text| Overload { text, params: None });
+        own.chain(functions.overloads(call)).collect()
+    };
+    let found = calls.iter().map(of).enumerate();
+    let Some((shown, overloads)) = { found }.find(|(_, o)| !o.is_empty()) else {
+        return;
+    };
+    let (signatures, params) = overloads.into_iter().map(|o| (o.text, o.params)).unzip();
+    let open = calls[shown].open;
+    let hint = Hint {
+        language,
+        calls,
+        shown,
+        params,
+    };
+    let current = hint.fitting(0);
     tab.view.lsp.calltip = Some(CallTip {
-        open: call.open,
-        signatures: overloads.iter().map(|o| o.text.clone()).collect(),
-        current: 0,
+        open,
+        signatures,
+        current,
         param: None,
-        local: true,
+        own: Some(hint),
     });
-    let param = call.param;
-    app.autocomplete.hint = Some(Hint {
-        tab: tab.id,
-        call,
-        overloads,
-    });
-    show_param(app, index, param, true);
+    show_signature(&mut tab.view.lsp, current);
 }
 
 /// The Auto-Completion commands. False for any other command.
@@ -832,18 +856,17 @@ pub fn run(app: &mut App, id: i32) -> bool {
         }
         IDM_EDIT_FUNCCALLTIP => calltip(app),
         IDM_EDIT_FUNCCALLTIP_PREVIOUS | IDM_EDIT_FUNCCALLTIP_NEXT => {
-            if let Some(tip) = app.tab().view.lsp.calltip.as_mut() {
+            let view = &mut app.tab().view.lsp;
+            let tip = view.calltip.as_ref();
+            if let Some(tip) = tip.filter(|t| !t.signatures.is_empty()) {
                 let n = tip.signatures.len();
-                tip.current = if id == IDM_EDIT_FUNCCALLTIP_NEXT {
-                    (tip.current + 1) % n
+                let step = if id == IDM_EDIT_FUNCCALLTIP_NEXT {
+                    1
                 } else {
-                    (tip.current + n - 1) % n
+                    n - 1
                 };
-                if tip.local {
-                    let index = app.active.min(app.tabs.len() - 1);
-                    let param = app.autocomplete.hint.as_ref().map_or(0, |h| h.call.param);
-                    show_param(app, index, param, false);
-                }
+                let current = (tip.current + step) % n;
+                show_signature(view, current);
             }
         }
         _ => return false,
@@ -911,6 +934,7 @@ mod tests {
 
     #[test]
     fn signatures_of_definitions() {
+        assert!(signatures("a .. (b)", "").is_empty());
         let text =
             "fn add(a: i32, b: i32) -> i32 {}\nlet x = add(1, 2);\nint add(int a,\n    int b);\n";
         assert_eq!(
@@ -925,6 +949,7 @@ mod tests {
             name_chars: ".".into(),
             ..Default::default()
         };
+        let long = format!("// {}\nadd(1,\n ", "x".repeat(4100));
         // the name, and the parameter
         for (text, call) in [
             ("x = add(1, f(2), ", "add 2"),
@@ -934,6 +959,10 @@ mod tests {
             ("add(\"a, b", "add 0"),
             ("add('a, b", "add 0"),
             ("// don't\nfile.read(a,\n  b, ", "file.read 2"),
+            ("add([1, 2], ", "add 1"),
+            ("add(a[f(1, 2)], [3, ", "add 1"),
+            ("add(s .. (", "add 0"),
+            (long.as_str(), "add 1"),
             ("add(1); ", ""),
             ("add(1)", ""),
             ("(1, ", ""),
@@ -942,8 +971,9 @@ mod tests {
             ("each(list, function() { f(1); }, ", "each 2"),
         ] {
             let doc = Document::from_bytes(text.as_bytes());
-            let found = call_at(&doc, doc.len_chars(), &syntax);
-            let found = found.map_or(String::new(), |c| format!("{} {}", c.full_name, c.param));
+            let found = calls_at(&doc, doc.len_chars(), &syntax);
+            let first = found.first();
+            let found = first.map_or(String::new(), |c| format!("{} {}", c.full_name, c.param));
             assert_eq!(found, call, "{text}");
         }
     }

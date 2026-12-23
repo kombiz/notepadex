@@ -186,6 +186,7 @@ fn each_document_has_its_own_list() {
 /// the parameter the caret is in.
 #[test]
 fn parameters_hint_follows_the_caret() {
+    use crate::resources::cmd::*;
     isolated("autocomplete::parameters_hint_follows_the_caret", || {
         let api = r#"<KeyWord name="spin" func="yes">
             <Overload retVal="int"><Param name="int a" /></Overload>
@@ -218,6 +219,9 @@ fn parameters_hint_follows_the_caret() {
         // a call in the call, and back
         assert_eq!(type_text(&mut ui, "spin("), one);
         assert_eq!(type_text(&mut ui, "1)"), two);
+        // in a call nobody knows, the one around it stays
+        assert_eq!(type_text(&mut ui, " + helper("), two);
+        assert_eq!(type_text(&mut ui, "1, 2, 3)"), two);
         // each document has its own
         ui.app().activate(1);
         ui.settle();
@@ -231,6 +235,23 @@ fn parameters_hint_follows_the_caret() {
         ui.app().activate(1);
         ui.settle();
         assert_eq!(type_text(&mut ui, "3, "), Some("void turn ()".to_string()));
+        // two commands in one frame, as a macro plays them
+        let ctx = ui.h.ctx.clone();
+        ui.app().activate(0);
+        ui.app().run_command(&ctx, IDM_EDIT_FUNCCALLTIP_NEXT);
+        assert_eq!(hint(&mut ui), Some("int spin (int a)".to_string()));
+        ui.app().run_command(&ctx, IDM_EDIT_FUNCCALLTIP_PREVIOUS);
+        assert_eq!(hint(&mut ui), two);
+        // another language has other functions
+        let id = ui.app().tab().id;
+        let text = nex_core::lang::normal_text();
+        ui.app().lsp.chosen.insert(id, text);
+        ui.settle();
+        assert_eq!(hint(&mut ui), None);
+        ui.app().lsp.chosen.remove(&id);
+        ui.app().run_command(&ctx, IDM_EDIT_FUNCCALLTIP);
+        ui.settle();
+        assert_eq!(hint(&mut ui), two);
         ui.app().activate(0);
         ui.settle();
         for key in [Key::Home, Key::End] {
