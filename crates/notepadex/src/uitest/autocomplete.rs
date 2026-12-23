@@ -72,26 +72,54 @@ fn function_completion_lists_functions() {
 
         // the list is of the word before the caret, or gone
         ui.app().activate(0);
-        ui.app().doc().replace_range(0, 8, "array_ma + $total");
-        for leave in [Key::End, Key::ArrowLeft, Key::Backspace] {
+        let labels = |ui: &mut Ui| -> Vec<String> {
+            let list = ui.app().tab().view.lsp.completion.clone();
+            let entries = list.map(|l| l.entries).unwrap_or_default();
+            entries.into_iter().map(|e| e.label).collect()
+        };
+        for (text, key, shown) in [
+            ("array_ma + $total", Key::End, 0),
+            ("array_ma_custom", Key::End, 0),
+            ("array_ma + $total", Key::ArrowLeft, 4),
+            ("array_ma + $total", Key::Backspace, 4),
+        ] {
+            let end = ui.app().doc().len_chars();
+            ui.app().doc().replace_range(0, end, text);
             ui.app().doc().set_caret(8, false);
             ui.settle();
             ui.key(CTRL, Key::Space);
-            let labels = |ui: &mut Ui| -> Vec<String> {
-                let list = ui.app().tab().view.lsp.completion.clone();
-                let entries = list.map(|l| l.entries).unwrap_or_default();
-                entries.into_iter().map(|e| e.label).collect()
-            };
-            assert_eq!(labels(&mut ui), ["array_map"], "{leave:?}");
-            ui.key(Modifiers::NONE, leave);
-            match leave {
-                Key::End => assert!(labels(&mut ui).is_empty()),
-                Key::ArrowLeft => assert_eq!(labels(&mut ui), ["array_map"]),
-                // array_m
-                _ => assert!(labels(&mut ui).len() > 1),
+            assert_eq!(labels(&mut ui), ["array_map"], "{text} {key:?}");
+            // Tab in the same frame takes nothing from the old list
+            for key in [key, Key::Tab] {
+                let event = egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                };
+                ui.h.input_mut().events.push(event);
             }
+            ui.settle();
+            let is = labels(&mut ui);
+            assert!(is.len() == shown, "{text} {key:?}: {is:?}");
+            let left = ui.text();
+            assert!(!left.contains("array_map"), "{text} {key:?}: {left}");
         }
-        assert_eq!(ui.text(), "array_m + $total");
+
+        // a point goes on with a name the language knows, only
+        ui.app().activate(3);
+        for (text, more) in [("\nConsol", true), ("\nabstrac", false)] {
+            let end = ui.app().doc().len_chars();
+            ui.app().doc().replace_range(end, end, text);
+            let end = ui.app().doc().len_chars();
+            ui.app().doc().set_caret(end, false);
+            ui.app().tab().view.focus = true;
+            ui.settle();
+            ui.type_text(if more { "e" } else { "t" });
+            ui.type_text(".");
+            assert_eq!(!labels(&mut ui).is_empty(), more, "{text}");
+        }
 
         // Word Completion on input, in a file with a language
         ui.app().activate(2);

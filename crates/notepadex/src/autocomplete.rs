@@ -26,8 +26,8 @@ pub enum Source {
 #[derive(Debug, Default)]
 pub struct AutoComplete {
     pub source: Source,
-    /// The document's revision the list is of.
-    revision: u64,
+    /// The document's revision and the caret the list is of.
+    at: (u64, usize),
     /// What [`functions`] found for a language, by its name.
     functions: Option<(&'static str, Rc<Functions>)>,
 }
@@ -43,48 +43,64 @@ struct Functions {
     /// What names have besides letters, digits and `_`: the `.` of
     /// `math.sqrt`.
     name_chars: String,
-    /// With their names in lower case, sorted by them.
+    /// By [`Functions::key`] of their names, in this order.
     entries: Vec<(String, Entry)>,
 }
 
 impl Functions {
-    fn add(&mut self, name: &str, function: bool) {
-        let entry = (name.to_string(), function);
-        self.entries.push((name.to_lowercase(), entry));
+    /// Names with the same key are the same one.
+    fn key(&self, name: &str) -> String {
+        match self.ignore_case {
+            // (letter by letter, or a word would end other than its start)
+            true => name.chars().flat_map(char::to_lowercase).collect(),
+            false => name.to_string(),
+        }
     }
 
-    fn starting<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a Entry> {
-        let lower = prefix.to_lowercase();
-        let from = self.entries.partition_point(|(key, _)| *key < lower);
+    fn add(&mut self, name: &str, function: bool) {
+        let entry = (name.to_string(), function);
+        self.entries.push((self.key(name), entry));
+    }
+
+    fn starting(&self, prefix: &str) -> impl Iterator<Item = &Entry> {
+        let key = self.key(prefix);
+        let from = self.entries.partition_point(|(name, _)| *name < key);
         let found = self.entries[from..].iter();
         found
-            .take_while(move |(key, _)| key.starts_with(&lower))
+            .take_while(move |(name, _)| name.starts_with(&key))
             .map(|(_, entry)| entry)
-            .filter(move |(name, _)| self.ignore_case || name.starts_with(prefix))
     }
 }
 
 const PAGE: &str = "Auto-Completion";
 const MAX_ENTRIES: usize = 500;
 
-/// Notepad++'s autoCompletion/<language>.xml: the user's, from the
-/// `autoCompletion` folder of the settings, else the one built in.
-fn api_file(language: &str) -> Option<String> {
-    let user_defined = language.strip_prefix("udl:");
-    let name = match language {
+/// The name of Notepad++'s autoCompletion/<name>.xml for a language.
+fn api_name(language: &str) -> &str {
+    match language {
         "javascript.js" => "javascript",
         "coffeescript" => "coffee",
         "latex" => "tex",
-        other => user_defined.unwrap_or(other),
-    };
-    let file = format!("{name}.xml");
-    let built_in = crate::resources::AUTO_COMPLETIONS
-        .iter()
-        .find(|(f, _)| user_defined.is_none() && f.eq_ignore_ascii_case(&file));
+        other => other.strip_prefix("udl:").unwrap_or(other),
+    }
+}
+
+/// The API file built in, with its name.
+fn built_in(language: &str) -> Option<&'static (&'static str, &'static [u8])> {
+    let file = format!("{}.xml", api_name(language));
+    let mut all = crate::resources::AUTO_COMPLETIONS.iter();
+    all.find(|(f, _)| !language.starts_with("udl:") && f.eq_ignore_ascii_case(&file))
+}
+
+/// The API file of a language: the user's, from the `autoCompletion` folder
+/// of the settings, else the one built in.
+fn api_file(language: &str) -> Option<String> {
+    let built_in = built_in(language);
     // (a user defined language can have any name)
     #[cfg(not(target_arch = "wasm32"))]
-    if !name.contains(['/', '\\', ':']) {
+    if !api_name(language).contains(['/', '\\', ':']) {
         let folder = crate::app::config_dir().join("autoCompletion");
+        let file = format!("{}.xml", api_name(language));
         let names = [Some(file.as_str()), built_in.map(|(f, _)| *f)];
         let mut texts = (names.into_iter().flatten())
             .filter_map(|name| std::fs::read_to_string(folder.join(name)).ok());
@@ -139,12 +155,8 @@ fn functions(app: &mut App) -> Rc<Functions> {
         }
     }
     // the functions first, then the API file's spelling
-    let ignore_case = found.ignore_case;
     (found.entries).sort_by(|(a, x), (b, y)| (a, !x.1).cmp(&(b, !y.1)));
-    if !ignore_case {
-        (found.entries).sort_by(|(a, x), (b, y)| (a, &x.0, !x.1).cmp(&(b, &y.0, !y.1)));
-    }
-    (found.entries).dedup_by(|(b, y), (a, x)| a == b && (ignore_case || x.0 == y.0));
+    (found.entries).dedup_by(|(b, _), (a, _)| a == b);
     let found = Rc::new(found);
     app.autocomplete.functions = Some((language, found.clone()));
     found
@@ -287,6 +299,7 @@ fn entries(app: &mut App, source: Source) -> (usize, Vec<Entry>) {
         }
         list.sort_by_cached_key(|(name, function)| (name.to_lowercase(), name.clone(), !function));
         list.dedup_by(|b, a| a.0 == b.0);
+        list.truncate(MAX_ENTRIES);
     }
     (start, list)
 }
@@ -308,9 +321,9 @@ fn show(app: &mut App, source: Source, insert_single: bool) -> bool {
         tab.view.lsp.completion = None;
         return true;
     }
-    let revision = tab.doc.revision();
+    let at = (tab.doc.revision(), tab.doc.sel.caret);
     app.autocomplete.source = source;
-    app.autocomplete.revision = revision;
+    app.autocomplete.at = at;
     let tab = app.tab();
     tab.view.lsp.completion = Some(CompletionList {
         entries: list
@@ -388,8 +401,10 @@ pub fn frame(app: &mut App) {
         }
         if let Some(c) = view.typed.take() {
             let src = app.autocomplete.source;
+            // the `.` of a name such as `math.sqrt`
+            let caret = app.tabs[index].doc.sel.caret;
             let named = matches!(src, Source::Keywords | Source::Both)
-                && functions(app).name_chars.contains(c);
+                && start_of(app, src).is_some_and(|start| start < caret);
             if is_word_char(c) || named || (src == Source::Path && c != ' ') {
                 show(app, src, false);
             } else {
@@ -412,25 +427,25 @@ pub fn frame(app: &mut App) {
 }
 
 /// Whether the list on screen still is of the word before the caret. It is
-/// made again when that got shorter.
+/// made again when the caret or the text changed, and no entry of the old
+/// one is taken.
 fn follows(app: &mut App, index: usize) -> bool {
-    let source = app.autocomplete.source;
-    let start = start_of(app, source);
-    let tab = &app.tabs[index];
-    let (doc, view) = (&tab.doc, &tab.view.lsp);
+    let tab = &mut app.tabs[index];
+    let (doc, view) = (&tab.doc, &mut tab.view.lsp);
+    if (doc.revision(), doc.sel.caret) == app.autocomplete.at && doc.sel.is_empty() {
+        return true;
+    }
+    view.accept = None;
     // (a typed letter makes a new list)
-    if view.typed.is_some() && view.accept.is_none() {
+    if view.typed.is_some() {
         return true;
     }
     let of = view.completion.as_ref().map(|list| list.word_start);
-    if !doc.sel.is_empty() || start != of {
-        return false;
-    }
-    if doc.revision() == app.autocomplete.revision {
-        return true;
-    }
-    let gone = source != Source::Path && start == Some(doc.sel.caret);
-    !gone && show(app, source, false)
+    let (caret, selects) = (doc.sel.caret, !doc.sel.is_empty());
+    let source = app.autocomplete.source;
+    let start = start_of(app, source);
+    let gone = source != Source::Path && start == Some(caret);
+    !selects && !gone && start == of && show(app, source, false)
 }
 
 fn accept(app: &mut App, i: usize) {
@@ -636,10 +651,18 @@ mod tests {
         assert_eq!(api("lua.xml").name_chars, ".:");
         // languages with other names than their files
         for language in ["javascript.js", "coffeescript", "latex", "baanc"] {
-            assert!(api_file(language).is_some(), "{language}");
+            assert!(built_in(language).is_some(), "{language}");
         }
         for language in ["../python", "normal", "udl:python"] {
-            assert!(api_file(language).is_none(), "{language}");
+            assert!(built_in(language).is_none(), "{language}");
+        }
+        for ignore_case in [true, false] {
+            let mut greek = Functions {
+                ignore_case,
+                ..Default::default()
+            };
+            greek.add("ΟΣΑ", true);
+            assert_eq!(find(&greek, "ΟΣ").len(), 1, "{ignore_case}");
         }
     }
 
