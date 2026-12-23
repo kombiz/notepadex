@@ -276,6 +276,8 @@ pub struct Views {
     /// The focused tab and its first line shown, as of the last frame
     /// (View > Synchronize Vertical Scrolling).
     pub last_top: Option<(u64, usize)>,
+    /// The same for how far it was scrolled sideways, in columns.
+    pub last_left: Option<(u64, f32)>,
 }
 
 impl Default for Views {
@@ -290,6 +292,7 @@ impl Default for Views {
             area: egui::Rect::NOTHING,
             panes: Vec::new(),
             last_top: None,
+            last_left: None,
         }
     }
 }

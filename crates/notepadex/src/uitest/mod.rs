@@ -17,6 +17,7 @@
 mod cases;
 mod driver;
 mod menus;
+mod panes;
 mod raster;
 
 use std::cell::RefCell;

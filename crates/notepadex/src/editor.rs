@@ -161,6 +161,13 @@ pub struct ViewState {
     pub shift_lines: isize,
     /// How far the text was scrolled in the last frame, in points.
     pub scroll_top: f32,
+    /// How far the text is scrolled sideways, in columns, and where to
+    /// scroll it to next.
+    pub scroll_left: f32,
+    pub scroll_to_left: Option<f32>,
+    /// `scroll_left` when View > Synchronize Horizontal Scrolling was
+    /// turned on: the views keep this distance.
+    pub sync_left: f32,
     /// The minimap and the marks along the scroll bar (crate::minimap).
     pub map: crate::minimap::MapState,
 }
@@ -2209,6 +2216,9 @@ fn show_editor(
     } else if shift != 0 && scroll_to.is_none() {
         area = area.vertical_scroll_offset((view.scroll_top + shift as f32 * row_h).max(0.0));
     }
+    if let Some(left) = view.scroll_to_left.take().filter(|_| !lay.is_wrapped()) {
+        area = area.horizontal_scroll_offset((left * char_w).max(0.0));
+    }
     area.show_viewport(ui, |ui, viewport| {
         ui.set_min_size(vec2(
             content_w.max(viewport.width()),
@@ -2252,6 +2262,7 @@ fn show_editor(
         }
 
         view.scroll_top = viewport.top();
+        view.scroll_left = viewport.left() / char_w;
         let first = ((viewport.top() / row_h).floor().max(0.0) as usize).min(rows - 1);
         let last = ((viewport.bottom() / row_h).ceil() as usize).min(rows);
         view.visible_lines = (

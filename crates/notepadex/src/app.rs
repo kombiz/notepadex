@@ -4520,6 +4520,22 @@ impl App {
                     }
                 }
                 self.views.last_top = Some((self.tabs[focused].id, top));
+                // View > Synchronize Horizontal Scrolling: at the distance
+                // they had when it was turned on
+                let (id, view) = (self.tabs[focused].id, &self.tabs[focused].view);
+                let (left, moved) = (view.scroll_left, view.scroll_left - view.sync_left);
+                let last = self.views.last_left.replace((id, left));
+                if self.sync_scroll.1 && last.is_some_and(|(i, l)| i == id && l != left) {
+                    let v = self.tabs[focused].split.view;
+                    for w in crate::views::view_ids(self) {
+                        let Some(o) = crate::views::shown_in(self, w).filter(|_| w != v) else {
+                            continue;
+                        };
+                        let other = &mut self.tabs[o].view;
+                        other.scroll_to_left = Some(other.sync_left + moved);
+                        ctx.request_repaint();
+                    }
+                }
             });
     }
 
