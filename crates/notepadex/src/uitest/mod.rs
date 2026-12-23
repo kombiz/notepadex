@@ -16,6 +16,7 @@
 //! reach another. Programs, the browser, the clipboard and the system's
 //! file boxes are kept in ([`outside`], crate `nex-dialogs`).
 
+mod autocomplete;
 mod cases;
 mod clones;
 mod driver;

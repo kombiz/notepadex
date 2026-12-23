@@ -634,6 +634,8 @@ const CONFIG_TEMPLATE: &str = r#"{
 
 fn request_completion(app: &mut App, ctx: &egui::Context, caret: usize, trigger: Option<char>) {
     let tab = app.tab().id;
+    // the server's list takes the place of the editor's own
+    app.tab().view.lsp.completion.take_if(|list| list.local);
     let doc = &app.tab().doc;
     let pos = to_lsp(doc, caret);
     let start = word_start(doc, caret);
@@ -836,7 +838,7 @@ fn apply_event(app: &mut App, ctx: &egui::Context, e: Event) {
             if !matches!(state, ServerState::Running { .. }) {
                 if let Some(i) = find(app, doc) {
                     let l = &mut app.tabs[i].view.lsp;
-                    l.completion = None;
+                    l.completion.take_if(|list| !list.local);
                     l.virtual_text.clear();
                     l.highlights.clear();
                     l.semantic = None;
@@ -845,7 +847,11 @@ fn apply_event(app: &mut App, ctx: &egui::Context, e: Event) {
                     l.colors.clear();
                 }
             }
-            native(app, ctx).states.insert(doc, state);
+            let n = native(app, ctx);
+            if !matches!(state, ServerState::Running { .. }) {
+                n.completion.take_if(|c| c.tab == doc);
+            }
+            n.states.insert(doc, state);
         }
         Event::Progress { server, message } => {
             let n = native(app, ctx);
@@ -1073,6 +1079,11 @@ fn refresh_completion(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let tab = &mut app.tabs[index];
+    // crate::autocomplete looks after its own list
+    if tab.view.lsp.completion.as_ref().is_some_and(|c| c.local) {
+        n.completion = None;
+        return;
+    }
     let Some(c) = n.completion.as_mut() else {
         tab.view.lsp.completion = None;
         return;

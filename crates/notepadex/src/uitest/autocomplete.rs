@@ -1,0 +1,161 @@
+//! Edit > Auto-Completion, in the whole program.
+
+use super::driver::Ui;
+use super::{isolated, work_dir};
+use egui::{Key, Modifiers};
+
+/// Ctrl, as egui reports it: "command" on every system but macOS.
+const CTRL: Modifiers = Modifiers {
+    ctrl: true,
+    command: true,
+    ..Modifiers::NONE
+};
+
+/// Opens files with these names and texts, with no language server for
+/// them, and `api` as the user's own autoCompletion file.
+fn open(files: &[(&str, &str)], api: (&str, &str)) -> Ui {
+    let settings = crate::app::config_dir();
+    std::fs::create_dir_all(settings.join("autoCompletion")).unwrap();
+    std::fs::write(
+        settings.join("lsp.json"),
+        r#"{"enabled": false, "auto_install": false}"#,
+    )
+    .unwrap();
+    let xml = format!(
+        "<NotepadPlus><AutoComplete>{}</AutoComplete></NotepadPlus>",
+        api.1
+    );
+    std::fs::write(settings.join("autoCompletion").join(api.0), xml).unwrap();
+    let path = |(name, text): &(&str, &str)| {
+        let path = work_dir().join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let paths: Vec<_> = files.iter().map(path).collect();
+    Ui::sized(false, &paths, egui::vec2(1000.0, 700.0))
+}
+
+/// Keys that all arrive in one frame.
+fn press_at_once(ui: &mut Ui, keys: &[(Modifiers, Key)]) {
+    for &(modifiers, key) in keys {
+        ui.h.input_mut().events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    }
+}
+
+/// Edit > Auto-Completion > Function Completion lists the functions of the
+/// language, from Notepad++'s files or the user's own.
+#[test]
+fn function_completion_lists_functions() {
+    isolated("autocomplete::function_completion_lists_functions", || {
+        let files = [
+            ("a.php", "array_ma"),
+            ("b.lua", "GOSS"),
+            ("c.py", "PRIN"),
+            ("d.cs", "x = Console.WriteL"),
+        ];
+        let api = r#"<KeyWord name="gossamer" func="yes" />"#;
+        let mut ui = open(&files, ("lua.xml", api));
+        let mut lists = |index: usize| {
+            ui.app().activate(index);
+            ui.settle();
+            let end = ui.app().doc().len_chars();
+            ui.app().doc().set_caret(end, false);
+            ui.settle();
+            ui.key(CTRL, Key::Space);
+            let list = ui.app().tab().view.lsp.completion.take();
+            let entries = list.map(|l| l.entries).unwrap_or_default();
+            let named = |e: crate::lsp_ui::CompletionEntry| (e.label, e.kind == Some(3));
+            entries.into_iter().map(named).collect::<Vec<_>>()
+        };
+        assert_eq!(lists(0), [("array_map".to_string(), true)]);
+        assert_eq!(lists(1), [("gossamer".to_string(), true)]);
+        // Python's file tells upper and lower case apart
+        assert_eq!(lists(2), []);
+        // the name before the point goes with it, and is replaced
+        assert_eq!(lists(3), [("Console.WriteLine".to_string(), true)]);
+        ui.key(CTRL, Key::Space);
+        ui.key(Modifiers::NONE, Key::Tab);
+        assert_eq!(ui.text(), "x = Console.WriteLine");
+
+        // the list is of the word before the caret, or gone
+        ui.app().activate(0);
+        let labels = |ui: &mut Ui| -> Vec<String> {
+            let list = ui.app().tab().view.lsp.completion.clone();
+            let entries = list.map(|l| l.entries).unwrap_or_default();
+            entries.into_iter().map(|e| e.label).collect()
+        };
+        for (text, key, shown) in [
+            ("array_ma + $total", Key::End, 0),
+            ("array_ma_custom", Key::End, 0),
+            ("array_ma + $total", Key::ArrowLeft, 4),
+            ("array_ma + $total", Key::Backspace, 4),
+        ] {
+            let end = ui.app().doc().len_chars();
+            ui.app().doc().replace_range(0, end, text);
+            ui.app().doc().set_caret(8, false);
+            ui.settle();
+            ui.key(CTRL, Key::Space);
+            assert_eq!(labels(&mut ui), ["array_map"], "{text} {key:?}");
+            // Tab in the same frame takes nothing from the old list
+            press_at_once(
+                &mut ui,
+                &[(Modifiers::NONE, key), (Modifiers::NONE, Key::Tab)],
+            );
+            ui.settle();
+            let is = labels(&mut ui);
+            assert!(is.len() == shown, "{text} {key:?}: {is:?}");
+            let left = ui.text();
+            assert!(!left.contains("array_map"), "{text} {key:?}: {left}");
+        }
+
+        // nor from a new one, not seen yet
+        let end = ui.app().doc().len_chars();
+        let text = "array_ma + array_me";
+        ui.app().doc().replace_range(0, end, text);
+        ui.app().doc().set_caret(8, false);
+        ui.settle();
+        ui.key(CTRL, Key::Space);
+        let end = (Modifiers::NONE, Key::End);
+        press_at_once(
+            &mut ui,
+            &[end, (Modifiers::NONE, Key::Tab), (CTRL, Key::Space)],
+        );
+        ui.settle();
+        assert_eq!(ui.text(), text);
+        assert!(labels(&mut ui).iter().all(|l| l.starts_with("array_me")));
+        assert!(!labels(&mut ui).is_empty());
+
+        // a point goes on with a name the language knows, only
+        ui.app().activate(3);
+        for (text, more) in [("\nConsol", true), ("\nabstra", false)] {
+            let end = ui.app().doc().len_chars();
+            ui.app().doc().replace_range(end, end, text);
+            let end = ui.app().doc().len_chars();
+            ui.app().doc().set_caret(end, false);
+            ui.app().tab().view.focus = true;
+            ui.settle();
+            ui.type_text(if more { "e" } else { "c" });
+            assert!(!labels(&mut ui).is_empty(), "{text}");
+            ui.type_text(".");
+            assert_eq!(!labels(&mut ui).is_empty(), more, "{text}");
+        }
+
+        // Word Completion on input, in a file with a language
+        ui.app().activate(2);
+        ui.app().doc().replace_range(0, 4, "gossip ");
+        ui.app().tab().view.focus = true;
+        ui.settle();
+        ui.type_text("g");
+        let list = ui.app().tab().view.lsp.completion.clone().unwrap();
+        assert!(list.entries.iter().any(|e| e.label == "gossip"));
+        // the caret leaves the word: so does the list
+        ui.key(Modifiers::NONE, Key::Home);
+        assert_eq!(ui.app().tab().view.lsp.completion, None);
+    });
+}
