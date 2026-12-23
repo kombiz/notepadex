@@ -735,8 +735,8 @@ fn rel_of(p: &Path) -> Option<String> {
 /// The command that sends the files named on its input, in a tar
 /// archive: for a plain search only those `grep` finds the text in
 /// (a file of another encoding may hold other letters where `grep` does
-/// not see them, so only text all in ASCII is narrowed). That leaves out
-/// UTF-16 files, where even ASCII letters are two bytes.
+/// not see them, so only text all in ASCII is narrowed), and those with a
+/// UTF-16 mark, where even ASCII letters are two bytes.
 #[cfg(not(target_arch = "wasm32"))]
 fn fetch_script(dir: &str, q: &crate::find::Query) -> String {
     use crate::find::Mode;
@@ -748,8 +748,12 @@ fn fetch_script(dir: &str, q: &crate::find::Query) -> String {
     }
     .filter(|n| !n.is_empty() && !n.contains(['\n', '\r', '\0']) && n.is_ascii());
     let names = match needle {
+        // (`^` is the start of a line too: a few files too many)
         Some(n) => format!(
-            "tr '\\n' '\\000' | xargs -0 grep -l -F {}-e {} -- 2>/dev/null | ",
+            "files=$(cat); each() {{ printf '%s\\n' \"$files\" | tr '\\n' '\\000' | xargs -0 \"$@\" 2>/dev/null; }}; \
+             {{ each grep -l -F {}-e {} --; \
+             LC_ALL=C; export LC_ALL; \
+             each grep -l -e \"^$(printf '\\377\\376')\" -e \"^$(printf '\\376\\377')\" --; }} | sort -u | ",
             if q.match_case { "" } else { "-i " },
             quote(&n)
         ),
@@ -823,6 +827,62 @@ mod tests {
         ] {
             assert!(!fetch_script("/srv", &q).contains("grep"), "{q:?}");
         }
+    }
+
+    /// The command itself, run here: which files it sends.
+    #[cfg(unix)]
+    #[test]
+    fn sends_the_files_that_may_match() {
+        use crate::find::Query;
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("nex-fetch-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub dir")).unwrap();
+        let utf16 = |mark: [u8; 2], bytes: fn(u16) -> [u8; 2]| {
+            let text = "an apple".encode_utf16().flat_map(bytes);
+            mark.into_iter().chain(text).collect::<Vec<u8>>()
+        };
+        let files = [
+            ("plain.txt", b"an apple".to_vec()),
+            ("upper.txt", b"one\nAPPLE\n".to_vec()),
+            ("other.txt", b"a pear \xFF\xFE".to_vec()),
+            ("sub dir/it's le.txt", utf16([0xFF, 0xFE], u16::to_le_bytes)),
+            ("be.txt", utf16([0xFE, 0xFF], u16::to_be_bytes)),
+        ];
+        let mut names = String::new();
+        for (name, bytes) in &files {
+            std::fs::write(dir.join(name), bytes).unwrap();
+            names += &format!("./{name}\n");
+        }
+        let sent = |q: &Query| {
+            let mut child = Command::new("sh")
+                .arg("-c")
+                .arg(fetch_script(&dir.to_string_lossy(), q))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            input.write_all(names.as_bytes()).unwrap();
+            drop(input);
+            let out = child.wait_with_output().unwrap().stdout;
+            let mut archive = tar::Archive::new(&out[..]);
+            let entries = archive.entries().unwrap();
+            let mut names: Vec<String> = entries
+                .filter_map(|e| rel_of(&e.ok()?.path().ok()?))
+                .collect();
+            names.sort();
+            names
+        };
+        let marked = ["be.txt", "sub dir/it's le.txt"];
+        let found = sent(&Query::plain("apple", true, false));
+        assert_eq!(found, [marked[0], "plain.txt", marked[1]]);
+        let found = sent(&Query::plain("apple", false, false));
+        assert_eq!(found, [marked[0], "plain.txt", marked[1], "upper.txt"]);
+        assert_eq!(sent(&Query::plain("nowhere", true, false)), marked);
+        // letters outside ASCII are looked for here, in every file
+        assert_eq!(sent(&Query::plain("\u{e9}", true, false)).len(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
