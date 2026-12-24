@@ -1,8 +1,10 @@
 //! Where the files of a project are, and where its tools run: on this
-//! computer, or on the server of a remote folder (crate::remote).
+//! computer, on the server of a remote folder (crate::remote), or in a WSL
+//! distro.
 //!
 //! The editor names a file of a server by its stand-in here
-//! (`nex_core::ssh`); the tools there say its real path. What is read from
+//! (`nex_core::ssh`), and one of a distro by its share (`nex_core::wsl`);
+//! the tools there say its real path. What is read from
 //! a server comes in as few connections as possible, because each takes a
 //! moment.
 
@@ -26,8 +28,7 @@ pub struct Remote {
 impl Remote {
     /// The path of file `local` (a stand-in) from the project's folder.
     pub fn relative(&self, local: &Path) -> Option<String> {
-        let (server, path) = nex_core::ssh::locate(local)?;
-        (server == self.server).then_some(())?;
+        let path = nex_core::there::path_on(&self.server, local)?;
         under(&self.dir, &path).map(str::to_string)
     }
 
@@ -44,7 +45,7 @@ fn under<'a>(dir: &str, path: &'a str) -> Option<&'a str> {
 }
 
 /// `path` from folder `dir`, without `.` and `..`.
-fn absolute(dir: &str, path: &str) -> String {
+pub fn absolute(dir: &str, path: &str) -> String {
     let whole = if path.starts_with('/') {
         path.to_string()
     } else {
@@ -64,7 +65,7 @@ fn absolute(dir: &str, path: &str) -> String {
 }
 
 /// The folders from `dir` up to `/`.
-fn ancestors(dir: &str) -> Vec<String> {
+pub fn ancestors(dir: &str) -> Vec<String> {
     let mut out = vec![absolute("/", dir)];
     while out.last().is_some_and(|d| d != "/") {
         let up = crate::sftp::proto::parent(&out[out.len() - 1]);
@@ -201,15 +202,13 @@ impl Place {
         let Some(t) = &self.there else {
             return std::fs::read_to_string(file).ok().map(Into::into);
         };
-        let (server, path) = nex_core::ssh::locate(file)?;
-        if server != t.server {
-            return None;
-        }
+        let server = &t.server;
+        let path = nex_core::there::path_on(server, file)?;
         if let Some(known) = t.texts.borrow().get(&path) {
             return known.clone();
         }
         let text: Option<Arc<str>> =
-            nex_core::ssh::run(&server, &format!("cat -- {}", quote(&path)))
+            nex_core::ssh::run(server, &format!("cat -- {}", quote(&path)))
                 .ok()
                 .map(Into::into);
         t.texts.borrow_mut().insert(path, text.clone());
@@ -222,9 +221,8 @@ impl Place {
             return Ok(());
         };
         let names: Vec<String> = files
-            .filter_map(|f| nex_core::ssh::locate(f))
-            .filter(|(s, p)| *s == t.server && !t.texts.borrow().contains_key(p))
-            .map(|(_, p)| p)
+            .filter_map(|f| nex_core::there::path_on(&t.server, f))
+            .filter(|p| !t.texts.borrow().contains_key(p))
             .collect();
         let mut found = fetch(&t.server, &names, &[])?;
         let mut texts = t.texts.borrow_mut();
@@ -262,7 +260,7 @@ fn fetch(
         &sh(
             "t=$(mktemp) || exit 1; trap 'rm -f \"$t\"' EXIT; cat > \"$t\"; cd / || exit 1; \
          { sed -n 's/^W//p' \"$t\"; sed -n 's/^N//p' \"$t\" | tr '\\n' '\\000' | \
-         xargs -0 grep -l -F -e test -e Test -e 'it(' -- /dev/null 2>/dev/null; } | \
+         xargs -0 grep -l -F -e test -e Test -e TEST -e 'it(' -e 'it ' -e Fact -e Theory -e SCENARIO -- /dev/null 2>/dev/null; } | \
          tar -cf - -T - 2>/dev/null; true",
         ),
         Some(input.as_bytes()),
@@ -303,9 +301,50 @@ const MARKERS: &[&str] = &[
     "setup.py",
     "vitest.config.*",
     "jest.config.*",
+    "pom.xml",
+    "mvnw",
+    "build.gradle",
+    "build.gradle.kts",
+    "gradlew",
+    "*.csproj",
+    "CMakeLists.txt",
+    "composer.json",
+    "phpunit.xml",
+    "phpunit.xml.dist",
+    "Gemfile",
+    "Rakefile",
+    ".rspec",
+    "*.gemspec",
 ];
 
-const SOURCES: &[&str] = &["*.rs", "*.py", "*.go", "*.[cm][jt]s", "*.[jt]s", "*.[jt]sx"];
+const SOURCES: &[&str] = &[
+    "*.rs",
+    "*.py",
+    "*.go",
+    "*.[cm][jt]s",
+    "*.[jt]s",
+    "*.[jt]sx",
+    "*.java",
+    "*.cs",
+    "*.cpp",
+    "*.cc",
+    "*.cxx",
+    "*.c++",
+    "*.php",
+    "*.rb",
+];
+
+/// The marker files that are read.
+const READ: &[&str] = &[
+    "Cargo.toml",
+    "go.mod",
+    "package.json",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "composer.json",
+    "Gemfile",
+];
 
 /// The command that lists them: the paths of all files under `root` with
 /// such names, and of the marker files in the folders above it.
@@ -349,7 +388,7 @@ pub fn list(server: &Server, root: &str) -> Result<Listing, String> {
     let (mut whole, mut narrowed) = (Vec::new(), Vec::new());
     for f in &files {
         let name = f.rsplit('/').next().unwrap_or("");
-        if ["Cargo.toml", "go.mod", "package.json"].contains(&name) {
+        if READ.contains(&name) {
             whole.push(f.clone());
         } else if super::model::candidate(Path::new(f)) {
             narrowed.push(f.clone());
@@ -363,6 +402,11 @@ pub fn list(server: &Server, root: &str) -> Result<Listing, String> {
         files: Arc::new(files),
         texts,
     })
+}
+
+/// The text of files on a server, by path.
+pub fn texts(server: &Server, files: &[String]) -> Result<HashMap<String, String>, String> {
+    fetch(server, files, &[])
 }
 
 #[cfg(test)]

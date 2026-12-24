@@ -14,6 +14,12 @@
 //! * Jupyter notebooks (`.ipynb`) open as such a script of cells, with
 //!   their outputs under the cells, and are saved as notebooks again
 //!   with the outputs of the cells run since.
+//! * Tables, formatted text and formulas show as such under the cell
+//!   ([`blocks`]), and the widgets of ipywidgets can be used there
+//!   ([`widgets`]). Code that asks for input gets a field to type it in.
+//! * The kernel of a document on an SSH server, in a dev container or in
+//!   WSL runs there; the kernels of a running Jupyter server can be picked
+//!   for any document (`servers`).
 //! * Pictures (plots: PNG, JPEG, GIF and SVG) show under the cell; Run >
 //!   Open Pictures of Cell opens them in the image viewer.
 //! * A long output shows its first rows; a click on the row that says how
@@ -31,10 +37,18 @@ use egui::Color32;
 use nex_core::{Document, FileFormat, LineMark};
 use nex_kernel::notebook::{self, Notebook};
 use nex_kernel::output::RowKind;
+use nex_kernel::widgets::Widgets;
 use nex_kernel::{cells, CellKind, Output};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+
+mod blocks;
+#[cfg(not(target_arch = "wasm32"))]
+mod servers;
+mod widgets;
+
+use blocks::{Act, Block, Kind};
 
 pub const CMD_REPL_RUN: i32 = 916_100;
 pub const CMD_REPL_RUN_ALL: i32 = 916_101;
@@ -90,8 +104,30 @@ pub enum RunState {
     Stored,
 }
 
+/// The line of text a run waits for (`input()`).
+struct Ask {
+    prompt: String,
+    password: bool,
+    text: String,
+    /// It has not had the keyboard yet.
+    new: bool,
+}
+
+/// What is drawn on a place the editor keeps under a run's line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spot {
+    /// The picture of this output (the editor draws it).
+    Picture(usize),
+    /// A block of this output.
+    Block(usize, usize),
+    /// The field of [`Ask`].
+    Ask,
+}
+
 /// Code that was run, and what it showed.
 pub struct Run {
+    /// Tells its widgets from those of other runs.
+    id: u64,
     /// The line its output is under.
     pub mark: LineMark,
     /// The kernel's number for it (0: from a notebook file).
@@ -109,13 +145,31 @@ pub struct Run {
     /// The pictures among the first `scanned` outputs, by output.
     pictures: BTreeMap<usize, Picture>,
     scanned: usize,
+    /// What the outputs show beside text and pictures, by output.
+    blocks: BTreeMap<usize, Vec<Block>>,
+    /// The outputs that can be changed later, by the kernel's names.
+    displays: Vec<(String, usize)>,
+    /// The outputs go when the next one comes.
+    clearing: bool,
+    /// The bytes of text it printed, as far as they are kept.
+    printed: usize,
+    ask: Option<Ask>,
     /// As drawn; None after a change.
     look: Option<Look>,
 }
 
+/// The most text of a run that is kept: code that prints without end would
+/// fill the memory.
+#[cfg(not(target_arch = "wasm32"))]
+const MOST_PRINTED: usize = 20 << 20;
+#[cfg(not(target_arch = "wasm32"))]
+const TOO_MUCH: &str = "\nThis cell has printed more than 20 MB: the rest is not kept.\n";
+
 impl Run {
     fn new(mark: LineMark, exec: u64, state: RunState) -> Run {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Run {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             mark,
             exec,
             outputs: Vec::new(),
@@ -127,6 +181,11 @@ impl Run {
             expanded: false,
             pictures: BTreeMap::new(),
             scanned: 0,
+            blocks: BTreeMap::new(),
+            displays: Vec::new(),
+            clearing: false,
+            printed: 0,
+            ask: None,
             look: None,
         }
     }
@@ -135,18 +194,79 @@ impl Run {
     fn clear(&mut self) {
         self.outputs.clear();
         self.pictures.clear();
+        self.blocks.clear();
+        self.displays.clear();
+        self.clearing = false;
+        self.printed = 0;
         self.scanned = 0;
         self.look = None;
+    }
+
+    /// Adds an output; `display`: the name to change it by.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show(&mut self, output: Output, display: Option<String>) {
+        if self.clearing {
+            self.clear();
+        }
+        let output = match output {
+            Output::Stream { .. } if self.printed > MOST_PRINTED => return,
+            Output::Stream { name, text } => {
+                self.printed += text.len();
+                if self.printed > MOST_PRINTED {
+                    Output::Stream {
+                        name: "stderr".into(),
+                        text: TOO_MUCH.into(),
+                    }
+                } else {
+                    Output::Stream { name, text }
+                }
+            }
+            o => o,
+        };
+        self.look = None;
+        nex_kernel::output::push(&mut self.outputs, output);
+        if let Some(d) = display {
+            self.displays.push((d, self.outputs.len() - 1));
+        }
+    }
+
+    /// Changes the outputs shown as `display`; false: it has none.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn update(&mut self, display: &str, output: &Output) -> bool {
+        let at: Vec<usize> = self
+            .displays
+            .iter()
+            .filter(|(d, _)| d == display)
+            .map(|(_, i)| *i)
+            .collect();
+        for &i in &at {
+            self.outputs[i] = output.clone();
+            if i < self.scanned {
+                self.scan_one(i);
+            }
+            self.look = None;
+        }
+        !at.is_empty()
     }
 
     /// Finds the pictures of the outputs that came since the last call.
     fn scan(&mut self) {
         for i in self.scanned..self.outputs.len() {
-            if let Some(p) = picture_of(&self.outputs[i]) {
-                self.pictures.insert(i, p);
-            }
+            self.scan_one(i);
         }
         self.scanned = self.outputs.len();
+    }
+
+    fn scan_one(&mut self, i: usize) {
+        self.pictures.remove(&i);
+        self.blocks.remove(&i);
+        let o = &self.outputs[i];
+        let blocks = blocks::of_output(o);
+        if !blocks.is_empty() {
+            self.blocks.insert(i, blocks);
+        } else if let Some(p) = picture_of(o) {
+            self.pictures.insert(i, p);
+        }
     }
 
     /// What the editor shows under the run's line.
@@ -156,7 +276,23 @@ impl Run {
             self.look = Some(look_of(self, dark));
         }
         let look = self.look.as_ref().expect("made above");
-        let pictures = look.pictures.iter().filter_map(|&(i, before)| {
+        let pictures = look.spots.iter().enumerate();
+        let pictures = pictures.filter_map(|(slot, &(spot, before))| {
+            let height = match spot {
+                Spot::Picture(_) => 0.0,
+                Spot::Block(i, n) => self.blocks.get(&i)?.get(n)?.height,
+                Spot::Ask => ASK_HEIGHT,
+            };
+            let Spot::Picture(i) = spot else {
+                // (a widget that was closed takes no room)
+                return (height > 0.0).then_some(AnnotationPicture {
+                    before,
+                    size: egui::vec2(1.0, height),
+                    texture: None,
+                    on_white: false,
+                    slot: Some(slot),
+                });
+            };
             let p = self.pictures.get(&i)?;
             let (texture, see_through) = match &p.state {
                 PictureState::Ready {
@@ -170,6 +306,7 @@ impl Run {
                 size: p.size,
                 texture,
                 on_white: dark && see_through && !p.for_dark,
+                slot: None,
             })
         });
         AnnotationLook {
@@ -221,6 +358,9 @@ impl Run {
 #[derive(Default)]
 pub struct Store {
     pub runs: Vec<Run>,
+    widgets: Widgets,
+    /// What the widgets with pictures and text in them show.
+    drawn: HashMap<String, widgets::Drawn>,
 }
 
 impl Store {
@@ -237,6 +377,17 @@ impl Store {
     fn forget(&mut self, doc: &Document, start: usize, end: usize) {
         self.runs
             .retain(|r| !(start..end).contains(&doc.line_of_mark(&r.mark)));
+        self.sweep();
+    }
+
+    /// Frees the widgets no output shows any more, and what was drawn of
+    /// those that are gone.
+    fn sweep(&mut self) {
+        let outputs = self.runs.iter().flat_map(|r| &r.outputs);
+        let shown = outputs.filter_map(|o| o.widget().map(String::from));
+        self.widgets.keep(shown.collect());
+        let widgets = &self.widgets;
+        self.drawn.retain(|id, _| widgets.get(id).is_some());
     }
 }
 
@@ -271,7 +422,15 @@ impl FileFormat for NotebookFile {
                 nb
             })
             .collect();
-        Ok(self.notebook.to_bytes(&cells))
+        if !store.widgets.made {
+            return Ok(self.notebook.to_bytes(&cells));
+        }
+        // the widgets the outputs show are kept, to be seen again
+        let mut json = self.notebook.with_cells(&cells);
+        let outputs = cells.iter().flat_map(|c| &c.outputs);
+        let shown = outputs.filter_map(|o| o.widget().map(String::from));
+        store.widgets.to_notebook(&mut json, shown.collect());
+        Ok(notebook::to_bytes(&json))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -291,7 +450,10 @@ pub fn notebook_document(bytes: &[u8], path: &Path) -> Result<Document, String> 
     let text = nb.to_percent();
     let mut doc = Document::from_bytes(text.as_bytes());
     doc.path = Some(path.to_path_buf());
-    let mut store = Store::default();
+    let mut store = Store {
+        widgets: Widgets::from_notebook(&nb.json),
+        ..Store::default()
+    };
     let lines: Vec<&str> = text.split('\n').collect();
     let found = cells::split_lines(&lines);
     // to_percent writes one marked cell per notebook cell, in order
@@ -343,26 +505,7 @@ pub fn restored(doc: &mut Document) {
     }));
 }
 
-/// File > Open of a notebook: opens it as cells. False when `path` is
-/// not a notebook.
-pub fn intercept_path(app: &mut App, path: &Path) -> bool {
-    match load_notebook(path) {
-        None => false,
-        Some(Ok(doc)) => {
-            app.push_opened(doc);
-            true
-        }
-        Some(Err(e)) => {
-            app.dialogs.message(
-                "Open file failed",
-                format!("Cannot open notebook \"{}\".\n{e}", path.display()),
-            );
-            true
-        }
-    }
-}
-
-/// The web app's file picker: the same for a notebook's bytes.
+/// The web app's file picker: a notebook's bytes.
 pub fn intercept_bytes(app: &mut App, name: &str, bytes: &[u8]) -> bool {
     let path = Path::new(name);
     if !is_notebook(path) {
@@ -390,8 +533,8 @@ pub struct Repl {
     /// Outputs of documents that are not notebooks (a notebook keeps its
     /// own, to save them).
     stores: HashMap<u64, Shared>,
-    /// The kernel picked for a document (Select Kernel…), by name.
-    chosen: HashMap<u64, String>,
+    /// The formatted text of outputs.
+    markdown: egui_commonmark::CommonMarkCache,
     #[cfg(not(target_arch = "wasm32"))]
     native: desktop::Native,
 }
@@ -418,6 +561,8 @@ fn store_for(app: &mut App, di: usize) -> Shared {
 
 /// Most rows of output shown under a line until it is expanded.
 const MAX_ROWS: usize = 40;
+/// The height of the field for `input()`.
+const ASK_HEIGHT: f32 = 26.0;
 /// Most characters of a row.
 const MAX_CHARS: usize = 400;
 
@@ -543,8 +688,8 @@ fn decode(o: &Output, p: &Picture, ppp: f32) -> Result<egui::ColorImage, String>
 struct Look {
     dark: bool,
     rows: Arc<Vec<Vec<AnnotationRun>>>,
-    /// The output each picture is of, and the row it is above.
-    pictures: Vec<(usize, usize)>,
+    /// The pictures and what else is drawn, and the row each is above.
+    spots: Vec<(Spot, usize)>,
     /// The row that shows the rest, or cuts it again.
     toggle: Option<usize>,
 }
@@ -576,29 +721,33 @@ fn look_of(run: &Run, dark: bool) -> Look {
         RunState::Stored => run_of(format!("Out{count}"), c.weak),
     };
     let mut rows = vec![vec![header]];
-    let mut pictures = Vec::new();
+    let mut spots = Vec::new();
     // rows of text so far, and where the first left out would be
     let mut text_rows = 0;
     let mut cut = None;
     for (i, o) in run.outputs.iter().enumerate() {
         let picture = run.pictures.get(&i);
         if picture.is_some_and(|p| !matches!(p.state, PictureState::Failed)) {
-            pictures.push((i, rows.len()));
+            spots.push((Spot::Picture(i), rows.len()));
+            continue;
+        }
+        if let Some(blocks) = run.blocks.get(&i) {
+            spots.extend((0..blocks.len()).map(|n| (Spot::Block(i, n), rows.len())));
             continue;
         }
         // what went wrong is never left out
         let whole = run.expanded || matches!(o, Output::Error { .. });
-        for r in o.rows() {
-            if !matches!(o, Output::Error { .. }) {
-                text_rows += 1;
-            }
-            if !whole && text_rows > MAX_ROWS {
-                if cut.is_none() {
-                    cut = Some(rows.len());
-                    rows.push(Vec::new());
-                }
-                continue;
-            }
+        let most = if whole {
+            usize::MAX
+        } else {
+            MAX_ROWS.saturating_sub(text_rows)
+        };
+        let (first, count) = o.first_rows(most);
+        if !matches!(o, Output::Error { .. }) {
+            text_rows += count;
+        }
+        let more = first.len() < count;
+        for r in first {
             let fore = match r.kind {
                 RowKind::Stdout => c.stdout,
                 RowKind::Stderr => c.stderr,
@@ -613,6 +762,10 @@ fn look_of(run: &Run, dark: bool) -> Look {
             }
             rows.push(vec![run_of(text, fore)]);
         }
+        if more && cut.is_none() {
+            cut = Some(rows.len());
+            rows.push(Vec::new());
+        }
     }
     if let Some(at) = cut {
         let more = text_rows - MAX_ROWS;
@@ -625,10 +778,13 @@ fn look_of(run: &Run, dark: bool) -> Look {
         cut = Some(rows.len());
         rows.push(vec![run_of("\u{25B2} Show less".into(), c.link)]);
     }
+    if run.ask.is_some() {
+        spots.push((Spot::Ask, rows.len()));
+    }
     Look {
         dark,
         rows: Arc::new(rows),
-        pictures,
+        spots,
         toggle: cut,
     }
 }
@@ -647,6 +803,161 @@ pub fn decorate(app: &App, index: usize, decor: &mut PluginDecor) {
         let line = doc.line_of_mark(&run.mark);
         decor.annotations.insert(line, run.annotation(dark));
     }
+}
+
+/// Over the text of tab `index`, once it is drawn: the tables, widgets and
+/// input fields of the outputs, on the places the editor kept for them.
+pub fn overlay(app: &mut App, ui: &mut egui::Ui, index: usize) {
+    let spots = std::mem::take(&mut app.tabs[index].view.note_spots);
+    if spots.is_empty() {
+        return;
+    }
+    let di = crate::views::document_index(app, index);
+    let Some(shared) = store_of(app, di) else {
+        return;
+    };
+    let theme = app.theme;
+    let mut acts = Vec::new();
+    // the run each is of
+    let mut asked: Vec<(u64, Act)> = Vec::new();
+    {
+        let mut store = lock(&shared);
+        let store = &mut *store;
+        let doc = &app.tabs[di].doc;
+        for s in spots {
+            let run = store
+                .runs
+                .iter_mut()
+                .rev()
+                .find(|r| doc.line_of_mark(&r.mark) == s.line);
+            let Some(run) = run else { continue };
+            let Some(&(spot, _)) = run.look.as_ref().and_then(|l| l.spots.get(s.slot)) else {
+                continue;
+            };
+            let seen = s.rect.intersect(s.clip);
+            if !seen.is_positive() {
+                continue;
+            }
+            let id = egui::Id::unique(("repl_spot", index, run.id, s.slot));
+            // a click between the things on it is not the text's
+            ui.interact(seen, id, egui::Sense::click());
+            if ui.rect_contains_pointer(seen) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+            }
+            let area = egui::Rect::from_min_size(
+                s.rect.min,
+                egui::vec2(s.rect.width(), s.rect.height().max(4000.0)),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .layout(egui::Layout::top_down(egui::Align::Min))
+                    .scope_id(id.with("in"))
+                    .max_rect(area),
+            );
+            child.set_clip_rect(seen);
+            match spot {
+                Spot::Picture(_) => {}
+                Spot::Ask => ask_field(&mut child, run, &mut acts),
+                Spot::Block(i, n) => {
+                    let Some(b) = run.blocks.get_mut(&i).and_then(|b| b.get_mut(n)) else {
+                        continue;
+                    };
+                    store.widgets.exec = run.exec;
+                    let gone =
+                        matches!(&b.kind, Kind::Widget(id, _) if store.widgets.is_closed(id));
+                    let mut pen = widgets::Pen {
+                        theme: &theme,
+                        acts: &mut acts,
+                        markdown: &mut app.repl.markdown,
+                        drawn: &mut store.drawn,
+                    };
+                    widgets::block(&mut child, &mut store.widgets, b, &mut pen, 0);
+                    let height = if gone {
+                        0.0
+                    } else {
+                        child.min_rect().height().max(1.0).ceil()
+                    };
+                    if (height - b.height).abs() >= 1.0 {
+                        b.height = height;
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+            asked.extend(acts.drain(..).map(|a| (run.exec, a)));
+        }
+    }
+    let ctx = ui.ctx().clone();
+    for (exec, act) in asked {
+        perform(app, &ctx, index, di, &shared, exec, act);
+    }
+}
+
+/// The field a run waits for a line of text in.
+fn ask_field(ui: &mut egui::Ui, run: &mut Run, acts: &mut Vec<Act>) {
+    let Some(a) = &mut run.ask else { return };
+    ui.horizontal(|ui| {
+        let label = ui.monospace(a.prompt.trim_end());
+        let field = egui::TextEdit::singleline(&mut a.text)
+            .password(a.password)
+            .font(egui::TextStyle::Monospace)
+            .hint_text("Type an answer and press Enter")
+            .desired_width((ui.available_width() - 80.0).clamp(80.0, 420.0));
+        let r = ui.add(field).labelled_by(label.id);
+        if std::mem::take(&mut a.new) {
+            r.request_focus();
+        }
+        let entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if ui.button("Send").clicked() || entered {
+            acts.push(Act::Answer(std::mem::take(&mut a.text)));
+        }
+    });
+}
+
+/// Does what an output asked for.
+fn perform(
+    app: &mut App,
+    ctx: &egui::Context,
+    index: usize,
+    di: usize,
+    shared: &Shared,
+    exec: u64,
+    act: Act,
+) {
+    match act {
+        Act::Csv(text) => {
+            let i = crate::http_client::new_document(app, &text, "normal");
+            app.tabs[i].untitled = "table.csv".into();
+        }
+        #[cfg(target_arch = "wasm32")]
+        Act::File(ext, bytes) => app.open_bytes(&format!("output.{ext}"), &bytes),
+        #[cfg(not(target_arch = "wasm32"))]
+        Act::File(ext, bytes) => {
+            let dir = temp_folder();
+            let name = format!(
+                "output-{}-{}-{exec}.{ext}",
+                std::process::id(),
+                app.tabs[di].id
+            );
+            let path = dir.join(name);
+            let opened = std::fs::write(&path, bytes)
+                .and_then(|()| crate::platform::open_url(ctx, &path.to_string_lossy()));
+            if let Err(e) = opened {
+                app.dialogs.message("REPL", e.to_string());
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        Act::Upload(_) | Act::Answer(_) => {
+            let _ = (ctx, index, di, shared, exec);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Act::Upload(id) => desktop::upload(app, shared, &id),
+        #[cfg(not(target_arch = "wasm32"))]
+        Act::Answer(text) => {
+            desktop::answer(app, di, shared, exec, &text);
+            app.tabs[index].view.focus = true;
+        }
+    }
+    ctx.request_repaint();
 }
 
 /// How many lines from the screen a cell's pictures are decoded.
@@ -818,7 +1129,11 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) {
         CMD_REPL_CLEAR => {
             if let Some(s) = store_of(app, di) {
                 let had = !lock(&s).runs.is_empty();
-                lock(&s).runs.clear();
+                {
+                    let mut s = lock(&s);
+                    s.runs.clear();
+                    s.sweep();
+                }
                 if had && notebook_of(&app.tabs[di].doc).is_some() {
                     app.tabs[di].doc.mark_dirty();
                 }
@@ -862,6 +1177,37 @@ fn cell_lines(doc: &Document) -> (usize, usize) {
     cells::cell_at(&found, caret).map_or((caret, caret + 1), |c| (c.start, c.end))
 }
 
+/// The folder for the pictures and pages opened from outputs. What is a week
+/// old goes: nobody else deletes it on Windows.
+#[cfg(not(target_arch = "wasm32"))]
+fn temp_folder() -> std::path::PathBuf {
+    const WEEK: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+    let dir = std::env::temp_dir().join("notepadex-repl");
+    let _ = std::fs::create_dir_all(&dir);
+    for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let changed = f.metadata().and_then(|m| m.modified()).ok();
+        let age = changed.and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a > WEEK) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+    dir
+}
+
+/// The program ends: its kernels first.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn on_exit(app: &mut App) {
+    app.repl.native.sessions.clear();
+    nex_kernel::kernel::wait_all(std::time::Duration::from_secs(5));
+}
+
+/// The kernels of the open files of project `root` give way to its Python
+/// environment, which was changed in the status bar.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn environment_changed(app: &mut App, tabs: &[usize]) {
+    desktop::environment_changed(app, tabs)
+}
+
 /// Open Pictures of Cell: the pictures under the caret's cell, in the
 /// image viewer.
 fn open_pictures(app: &mut App, di: usize) {
@@ -899,8 +1245,7 @@ fn open_pictures(app: &mut App, di: usize) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let dir = std::env::temp_dir().join("notepadex-repl");
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = temp_folder();
         let tab = app.tabs[di].id;
         for (n, (ext, bytes)) in pictures.into_iter().enumerate() {
             let path = dir.join(format!(
@@ -924,7 +1269,6 @@ fn open_pictures(app: &mut App, di: usize) {
 pub fn frame(app: &mut App, ctx: &egui::Context) {
     let ids: std::collections::HashSet<u64> = app.tabs.iter().map(|t| t.id).collect();
     app.repl.stores.retain(|id, _| ids.contains(id));
-    app.repl.chosen.retain(|id, _| ids.contains(id));
     // a notebook is shown in its language (Python...), not as JSON
     for i in 0..app.tabs.len() {
         let id = app.tabs[i].id;
@@ -1000,8 +1344,9 @@ pub fn enabled(app: &App, id: i32) -> bool {
 mod desktop {
     use super::*;
     use nex_kernel::kernel::{Event, Kernel};
-    use nex_kernel::kernelspec::{self, KernelSpec};
+    use nex_kernel::kernelspec::{self, KernelSpec, Place};
     use nex_kernel::output;
+    use nex_lsp::python::PythonEnv;
 
     /// A document's kernel.
     pub struct Session {
@@ -1013,32 +1358,83 @@ mod desktop {
     pub struct Native {
         pub sessions: HashMap<u64, Session>,
         /// The kernels found, once looked for.
-        specs: Option<Vec<KernelSpec>>,
+        pub specs: Option<Vec<KernelSpec>>,
+        /// Those of Python environments, by interpreter.
+        pub environments: HashMap<std::path::PathBuf, KernelSpec>,
+        /// The kernel picked for a document (Select Kernel…).
+        pub chosen: HashMap<u64, KernelSpec>,
         /// Select Kernel…'s window, for this tab.
-        picking: Option<u64>,
+        pub picking: Option<u64>,
+        /// The kernels of servers.
+        pub servers: servers::Servers,
     }
 
-    fn specs(app: &mut App) -> &[KernelSpec] {
+    pub fn specs(app: &mut App) -> &[KernelSpec] {
         app.repl
             .native
             .specs
             .get_or_insert_with(kernelspec::discover)
     }
 
-    /// The kernel for tab `di`: the one picked for it, else one of its
-    /// language.
-    fn spec_for(app: &mut App, di: usize) -> Result<KernelSpec, String> {
-        let id = app.tabs[di].id;
-        let chosen = app.repl.chosen.get(&id).cloned();
-        let (language, named) = match notebook_of(&app.tabs[di].doc) {
+    /// The language of tab `di`'s code, and the kernel its notebook names.
+    fn wanted(app: &mut App, di: usize) -> (String, Option<String>) {
+        match notebook_of(&app.tabs[di].doc) {
             Some(nb) => (
                 nb.notebook.language(),
                 nb.notebook.kernel_name().map(String::from),
             ),
             None => (crate::lsp::language_of(app, di).lsp_id.to_string(), None),
+        }
+    }
+
+    /// The server tab `di`'s file is on, and its folder there.
+    pub fn there(app: &App, di: usize) -> Option<(nex_core::ssh::Server, String)> {
+        let path = app.tabs[di].doc.path.as_deref()?;
+        let (server, file) = nex_core::there::locate(path)?;
+        let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+        let dir = if dir.is_empty() { "/" } else { dir };
+        Some((server, dir.to_string()))
+    }
+
+    /// The kernels of the Python environments of tab `di`'s project, when
+    /// it is Python: the one it uses, and all of them.
+    fn environments(app: &mut App, di: usize) -> (Option<KernelSpec>, Vec<KernelSpec>) {
+        let (language, _) = wanted(app, di);
+        if language != "python" {
+            return (None, Vec::new());
+        }
+        let Some((root, used)) = crate::python_env::for_tab(app, di) else {
+            return (None, Vec::new());
         };
-        let named = chosen.or(named);
-        let found = kernelspec::pick(specs(app), &language, named.as_deref()).cloned();
+        let envs = crate::python_env::all(app, &root);
+        let known = &mut app.repl.native.environments;
+        let mut spec = |e: &PythonEnv| {
+            let made = || {
+                let vars = e.env_vars(None);
+                KernelSpec::of_environment(&e.short_label(), &e.prefix, &e.interpreter, vars)
+            };
+            let known = known.entry(e.interpreter.clone());
+            known.or_insert_with(made).clone()
+        };
+        let used = used.as_ref().map(&mut spec);
+        (used, envs.iter().map(&mut spec).collect())
+    }
+
+    /// The kernels of this computer for tab `di`: those of its project's
+    /// Python environments, then the installed ones.
+    pub fn here(app: &mut App, di: usize) -> Vec<KernelSpec> {
+        let mut all = environments(app, di).1;
+        all.extend_from_slice(specs(app));
+        all
+    }
+
+    /// The kernel of this computer for tab `di`: that of its project's
+    /// Python environment, else one of its language.
+    pub fn spec_for(app: &mut App, di: usize) -> Result<KernelSpec, String> {
+        let (language, named) = wanted(app, di);
+        let mut found: Vec<KernelSpec> = environments(app, di).0.into_iter().collect();
+        found.extend_from_slice(specs(app));
+        let found = kernelspec::pick(&found, &language, named.as_deref()).cloned();
         found.ok_or_else(|| {
             let lang = if language.is_empty() { "this document" } else { language.as_str() };
             format!(
@@ -1047,32 +1443,69 @@ mod desktop {
         })
     }
 
-    /// Starts tab `di`'s kernel unless it runs.
-    fn ensure(app: &mut App, ctx: &egui::Context, di: usize) -> bool {
+    /// The kernels of tabs `tabs` stop: the next run starts one of the
+    /// Python environment their project uses now.
+    pub fn environment_changed(app: &mut App, tabs: &[usize]) {
+        for &di in tabs {
+            let tab = app.tabs[di].id;
+            app.repl.native.chosen.remove(&tab);
+            if app.repl.native.sessions.remove(&tab).is_some() {
+                stopped(app, di, "Python environment changed");
+            }
+        }
+    }
+
+    /// Starts tab `di`'s kernel unless it runs: the one picked for it, else
+    /// one where the file is.
+    pub fn ensure(app: &mut App, ctx: &egui::Context, di: usize) -> bool {
         let id = app.tabs[di].id;
         if app.repl.native.sessions.contains_key(&id) {
             return true;
         }
-        let spec = match spec_for(app, di) {
-            Ok(s) => s,
-            Err(e) => {
-                app.dialogs.message("REPL", e);
-                return false;
-            }
-        };
-        let cwd = app.tabs[di]
-            .doc
-            .path
-            .as_deref()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf);
+        // ipykernel may have been installed since
+        app.repl.native.environments.clear();
+        let there = there(app, di);
+        let folder = app.tabs[di].doc.path.as_deref().and_then(Path::parent);
+        let folder = folder.map(Path::to_path_buf);
         let ctx2 = ctx.clone();
-        let kernel = Kernel::start(
-            &spec,
-            cwd.as_deref(),
-            Arc::new(move || ctx2.request_repaint()),
+        let wake = Arc::new(move || ctx2.request_repaint());
+        let chosen = app.repl.native.chosen.get(&id).cloned();
+        let kernel = match (chosen, there) {
+            (Some(spec), there) => {
+                // the file's folder, when the kernel runs where the file is
+                let cwd = match (&spec.place, there) {
+                    (Place::On(s), Some((server, dir))) if *s == server => Some(dir.into()),
+                    (Place::Here, None) => folder,
+                    _ => None,
+                };
+                Kernel::start(&spec, cwd.as_deref(), wake)
+            }
+            (None, Some((server, dir))) => {
+                let (language, named) = wanted(app, di);
+                let dir = Path::new(&dir);
+                Kernel::find(&server, &language, named.as_deref(), Some(dir), wake)
+            }
+            (None, None) => match spec_for(app, di) {
+                Ok(spec) => Kernel::start(&spec, folder.as_deref(), wake),
+                Err(e) => {
+                    app.dialogs.message("REPL", e);
+                    return false;
+                }
+            },
+        };
+        app.notify(
+            ctx,
+            format!("Starting kernel: {}", kernel.spec.display_name),
         );
-        app.notify(ctx, format!("Starting kernel: {}", spec.display_name));
+        if kernel.spec.is_environment() && kernel.spec.is_builtin() {
+            app.notify(
+                ctx,
+                format!(
+                    "{}: for plots, tables and widgets, run pip install ipykernel in this environment",
+                    kernel.spec.display_name
+                ),
+            );
+        }
         app.repl.native.sessions.insert(
             id,
             Session {
@@ -1081,6 +1514,85 @@ mod desktop {
             },
         );
         true
+    }
+
+    /// Answers the `input()` of run `exec`, and shows what was typed as
+    /// Jupyter does.
+    pub fn answer(app: &mut App, di: usize, shared: &Shared, exec: u64, text: &str) {
+        let tab = app.tabs[di].id;
+        if let Some(s) = app.repl.native.sessions.get(&tab) {
+            s.kernel.input(text);
+        }
+        let mut store = lock(shared);
+        let Some(r) = store.runs.iter_mut().find(|r| r.exec == exec) else {
+            return;
+        };
+        if let Some(a) = r.ask.take() {
+            let said = if a.password {
+                "\u{2022}\u{2022}\u{2022}"
+            } else {
+                text
+            };
+            r.show(
+                Output::Stream {
+                    name: "stdout".into(),
+                    text: format!("{}{said}\n", a.prompt),
+                },
+                None,
+            );
+        }
+    }
+
+    /// Picks files for FileUpload widget `id`, and gives them to it.
+    pub fn upload(app: &mut App, shared: &Shared, id: &str) {
+        let (many, accept) = {
+            let store = lock(shared);
+            let Some(m) = store.widgets.get(id) else {
+                return;
+            };
+            (m.flag("multiple"), m.text("accept").to_string())
+        };
+        let mut dialog = rfd::FileDialog::new().set_title("Upload to the Notebook");
+        let kinds: Vec<&str> = accept
+            .split(',')
+            .filter_map(|k| k.trim().strip_prefix('.'))
+            .collect();
+        if !kinds.is_empty() {
+            dialog = dialog.add_filter("Files it takes", &kinds);
+        }
+        let files = if many {
+            dialog.pick_files().unwrap_or_default()
+        } else {
+            dialog.pick_file().into_iter().collect()
+        };
+        let (mut value, mut paths, mut buffers) = (Vec::new(), Vec::new(), Vec::new());
+        for f in files {
+            let bytes = match std::fs::read(&f) {
+                Ok(b) => b,
+                Err(e) => {
+                    app.dialogs.message("REPL", format!("{}: {e}", f.display()));
+                    return;
+                }
+            };
+            let changed = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
+            let changed = changed
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            paths.push(serde_json::json!(["value", value.len(), "content"]));
+            value.push(serde_json::json!({
+                "name": f.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                "type": "",
+                "size": bytes.len(),
+                "last_modified": changed,
+            }));
+            buffers.push(bytes);
+        }
+        if !value.is_empty() {
+            let mut store = lock(shared);
+            store
+                .widgets
+                .set_with(id, "value", value.into(), paths, buffers);
+        }
     }
 
     fn execute(app: &mut App, ctx: &egui::Context, di: usize, jobs: Vec<Job>) {
@@ -1139,6 +1651,8 @@ mod desktop {
             CMD_REPL_KERNEL => {
                 // look again: a kernel may have been installed since
                 app.repl.native.specs = None;
+                app.repl.native.environments.clear();
+                app.repl.native.servers.forget();
                 app.repl.native.picking = Some(tab);
             }
             _ => {}
@@ -1150,7 +1664,10 @@ mod desktop {
         let Some(store) = store_of(app, di) else {
             return;
         };
-        for r in lock(&store).runs.iter_mut() {
+        let mut store = lock(&store);
+        store.widgets.stop();
+        for r in store.runs.iter_mut() {
+            r.look = r.look.take().filter(|_| r.ask.take().is_none());
             if matches!(r.state, RunState::Queued | RunState::Running) {
                 r.state = RunState::Error;
                 r.look = None;
@@ -1168,6 +1685,7 @@ mod desktop {
     pub fn frame(app: &mut App, ctx: &egui::Context, ids: &std::collections::HashSet<u64>) {
         // closing a document shuts its kernel down
         app.repl.native.sessions.retain(|id, _| ids.contains(id));
+        app.repl.native.chosen.retain(|id, _| ids.contains(id));
         let tabs: Vec<u64> = app.repl.native.sessions.keys().copied().collect();
         for tab in tabs {
             let Some(di) = app.tabs.iter().position(|t| t.id == tab) else {
@@ -1178,6 +1696,10 @@ mod desktop {
                 None => continue,
             };
             if events.is_empty() {
+                // a widget that was used
+                if let Some(store) = store_of(app, di) {
+                    tell(app, tab, &mut lock(&store).widgets);
+                }
                 continue;
             }
             let store = store_for(app, di);
@@ -1202,19 +1724,80 @@ mod desktop {
                             r.started = Some(std::time::Instant::now());
                         }
                     }
-                    Event::Output { exec, output } => {
-                        if let Some(r) = lock(&store).runs.iter_mut().find(|r| r.exec == exec) {
+                    Event::Output {
+                        exec,
+                        output,
+                        parent,
+                        display,
+                    } => {
+                        let mut store = lock(&store);
+                        if store.widgets.catch(&parent, &output) {
+                            continue;
+                        }
+                        if let Some(r) = store.runs.iter_mut().find(|r| r.exec == exec && exec > 0)
+                        {
                             if r.state == RunState::Queued {
                                 r.state = RunState::Running;
                                 r.started.get_or_insert_with(std::time::Instant::now);
                             }
-                            r.look = None;
-                            output::push(&mut r.outputs, output);
+                            // a widget or a thread shows more after the end
+                            changed |= r.state != RunState::Running;
+                            r.show(output, display);
                         }
                     }
-                    Event::Clear { exec } => {
-                        if let Some(r) = lock(&store).runs.iter_mut().find(|r| r.exec == exec) {
-                            r.clear();
+                    Event::Update { display, output } => {
+                        for r in lock(&store).runs.iter_mut() {
+                            changed |= r.update(&display, &output);
+                        }
+                    }
+                    Event::Clear { exec, parent, wait } => {
+                        let mut store = lock(&store);
+                        if store.widgets.catch_clear(&parent, wait) {
+                            continue;
+                        }
+                        if let Some(r) = store.runs.iter_mut().find(|r| r.exec == exec && exec > 0)
+                        {
+                            if wait {
+                                r.clearing = true;
+                            } else {
+                                r.clear();
+                            }
+                        }
+                    }
+                    Event::Input {
+                        exec,
+                        prompt,
+                        password,
+                    } => {
+                        let mut store = lock(&store);
+                        let r = store.runs.iter_mut().find(|r| {
+                            r.exec == exec || (exec == 0 && r.state == RunState::Running)
+                        });
+                        let Some(r) = r else {
+                            // its output was cleared: the code goes on
+                            if let Some(s) = app.repl.native.sessions.get(&tab) {
+                                s.kernel.input("");
+                            }
+                            continue;
+                        };
+                        r.look = None;
+                        r.ask = Some(Ask {
+                            prompt,
+                            password,
+                            text: String::new(),
+                            new: true,
+                        });
+                        drop(store);
+                        app.notify(ctx, "The code waits for your input");
+                    }
+                    Event::Comm(c) => {
+                        lock(&store).widgets.apply(c);
+                        changed = true;
+                    }
+                    Event::CommDone => lock(&store).widgets.told(),
+                    Event::Found(spec) => {
+                        if let Some(s) = app.repl.native.sessions.get_mut(&tab) {
+                            s.kernel.spec = spec;
                         }
                     }
                     Event::Done {
@@ -1225,6 +1808,7 @@ mod desktop {
                     } => {
                         if let Some(r) = lock(&store).runs.iter_mut().find(|r| r.exec == exec) {
                             r.look = None;
+                            r.ask = None;
                             r.state = if ok { RunState::Ok } else { RunState::Error };
                             r.count = count.or(r.count);
                             r.seconds =
@@ -1251,90 +1835,50 @@ mod desktop {
                     }
                 }
             }
+            tell(app, tab, &mut lock(&store).widgets);
             if changed && notebook {
                 // new outputs: the notebook has changes to save
                 app.tabs[di].doc.mark_dirty();
             }
         }
-        picker(app, ctx);
+        servers::picker(app, ctx);
     }
 
-    /// Select Kernel…: the kernels found, the document's checked.
-    fn picker(app: &mut App, ctx: &egui::Context) {
-        let Some(tab) = app.repl.native.picking else {
+    /// Passes on what was done with the widgets, a thing at a time.
+    fn tell(app: &App, tab: u64, widgets: &mut Widgets) {
+        let Some(s) = app.repl.native.sessions.get(&tab) else {
             return;
         };
-        let Some(di) = app.tabs.iter().position(|t| t.id == tab) else {
-            app.repl.native.picking = None;
-            return;
-        };
-        let current = app
-            .repl
-            .native
-            .sessions
-            .get(&tab)
-            .map(|s| s.kernel.spec.name.clone())
-            .or_else(|| spec_for(app, di).ok().map(|s| s.name));
-        let list: Vec<(String, String, String)> = specs(app)
-            .iter()
-            .map(|k| (k.name.clone(), k.display_name.clone(), k.language.clone()))
-            .collect();
-        let mut open = true;
-        let mut pick: Option<String> = None;
-        let mut refresh = false;
-        if crate::os_window::escaped(ctx, egui::Id::unique("Select Kernel")) {
-            open = false;
+        while let Some(o) = widgets.to_tell() {
+            s.kernel.comm(o.exec, &o.id, o.data, o.buffers);
         }
-        egui::Window::new("Select Kernel")
-            .id(egui::Id::unique("Select Kernel"))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.label(format!("Kernel for {}:", app.tabs[di].name()));
-                ui.add_space(4.0);
-                if list.is_empty() {
-                    ui.label("No kernels found.");
-                }
-                for (name, display, lang) in &list {
-                    let on = current.as_deref() == Some(name.as_str());
-                    let label = if lang.is_empty() {
-                        display.clone()
-                    } else {
-                        format!("{display}    ({lang})")
-                    };
-                    if ui.radio(on, label).clicked() {
-                        pick = Some(name.clone());
-                    }
-                }
-                ui.add_space(6.0);
-                ui.weak("Jupyter kernels come from the installed kernelspecs\n(jupyter kernelspec list); without Jupyter, the built-in\nREPL runs Python or Node.js.");
-                ui.add_space(4.0);
-                if ui.button("Refresh").clicked() {
-                    refresh = true;
-                }
-            });
-        if refresh {
-            app.repl.native.specs = None;
+    }
+
+    /// Takes `spec` for tab `di`; a kernel that runs gives way to it.
+    pub fn choose(app: &mut App, ctx: &egui::Context, di: usize, spec: KernelSpec) {
+        let tab = app.tabs[di].id;
+        let running = app.repl.native.sessions.get(&tab);
+        let other = running
+            .is_some_and(|s| s.kernel.spec.name != spec.name || s.kernel.spec.place != spec.place);
+        app.repl.native.chosen.insert(tab, spec);
+        if other {
+            app.repl.native.sessions.remove(&tab);
+            stopped(app, di, "Kernel changed");
+            ensure(app, ctx, di);
         }
-        if let Some(name) = pick {
-            app.repl.chosen.insert(tab, name.clone());
-            let running = app
-                .repl
-                .native
-                .sessions
-                .get(&tab)
-                .map(|s| s.kernel.spec.name.clone());
-            if running.is_some_and(|r| r != name) {
-                app.repl.native.sessions.remove(&tab);
-                stopped(app, di, "Kernel changed");
-                ensure(app, ctx, di);
-            }
-            open = false;
-        }
-        if !open {
-            app.repl.native.picking = None;
-        }
+    }
+
+    /// The kernel tab `di` has.
+    pub fn current(app: &mut App, di: usize) -> Option<KernelSpec> {
+        let tab = app.tabs[di].id;
+        let native = &app.repl.native;
+        let running = native.sessions.get(&tab).map(|s| s.kernel.spec.clone());
+        running
+            .or_else(|| native.chosen.get(&tab).cloned())
+            .or_else(|| match there(app, di) {
+                Some(_) => None,
+                None => spec_for(app, di).ok(),
+            })
     }
 }
 

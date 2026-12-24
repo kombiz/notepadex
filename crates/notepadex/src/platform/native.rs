@@ -3,7 +3,9 @@
 use crate::app::App;
 use nex_session::instance::Listener;
 use nex_session::store::Store;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 /// True in the web app.
 pub const IS_WEB: bool = false;
@@ -19,7 +21,7 @@ pub fn open_dialog(app: &mut App) {
     if let Some(first) = paths.first() {
         crate::file_prefs::used_path(app, first);
     }
-    crate::preload::open(app, &paths);
+    crate::opening::open_all(app, paths);
 }
 
 /// File > Open Folder as Workspace: asks for a folder.
@@ -55,11 +57,6 @@ pub fn has_folders() -> bool {
 /// Closing tab `id` waits for its file to be saved: only in the web app.
 pub fn close_once_saved(_id: u64) {}
 
-/// Whether `path` is being read to be opened: only in the web app.
-pub fn is_waiting(_path: &std::path::Path) -> bool {
-    false
-}
-
 /// Opens the files that were dropped onto the window.
 pub fn open_dropped(app: &mut App, ctx: &egui::Context, files: Vec<egui::DroppedFileHandle>) {
     let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
@@ -67,62 +64,6 @@ pub fn open_dropped(app: &mut App, ctx: &egui::Context, files: Vec<egui::Dropped
     let paths = crate::live_images::drop_files(app, ctx, paths);
     if !paths.is_empty() {
         crate::file_prefs::open_dropped(app, paths);
-    }
-}
-
-/// Saves a document, asking for a file name when it has none or when `ask`
-/// is set. Returns false when the user cancelled or it failed.
-pub fn save_tab(app: &mut App, index: usize, ask: bool) -> bool {
-    let result = if app.tabs[index].doc.path.is_none() || ask {
-        let mut dlg = rfd::FileDialog::new()
-            .set_title("Save As")
-            .set_file_name(app.tabs[index].name());
-        // Preferences > Default Directory; a file stays in its folder
-        let own = app.tabs[index]
-            .doc
-            .path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf());
-        if let Some(dir) = own.or_else(|| crate::file_prefs::dialog_dir(app)) {
-            dlg = dlg.set_directory(dir);
-        }
-        match dlg.save_file() {
-            Some(path) => {
-                crate::file_prefs::used_path(app, &path);
-                crate::editorconfig::before_save(app, index, &path);
-                app.tabs[index].doc.save_as(&path)
-            }
-            None => return false,
-        }
-    } else {
-        // Preferences > Backup: Backup on save
-        let path = app.tabs[index].doc.path.clone().unwrap_or_default();
-        if let Err(target) = crate::file_prefs::backup_before_save(app, &path) {
-            let go_on = rfd::MessageDialog::new()
-                .set_title("File Backup Failed")
-                .set_description(format!(
-                    "The previous version of the file could not be saved into the backup directory at \"{}\".\n\nDo you want to save the current file anyway?",
-                    target.display()
-                ))
-                .set_level(rfd::MessageLevel::Error)
-                .set_buttons(rfd::MessageButtons::YesNo)
-                .show();
-            if go_on != rfd::MessageDialogResult::Yes {
-                return false;
-            }
-        }
-        crate::editorconfig::before_save(app, index, &path);
-        app.tabs[index].doc.save()
-    };
-    match result {
-        Ok(()) => true,
-        Err(e) => {
-            let name = app.tabs[index].full_name();
-            app.dialogs
-                .message("Save failed", format!("Cannot save file \"{name}\".\n{e}"));
-            false
-        }
     }
 }
 
@@ -134,7 +75,10 @@ pub fn save_copy(app: &mut App) {
         .set_file_name(name)
         .save_file()
     {
-        if let Err(e) = app.tab().doc.write_to(&path) {
+        let index = app.active.min(app.tabs.len() - 1);
+        let written =
+            crate::csv_view::excel::saved_to(app, index, &path, |doc| doc.write_to(&path));
+        if let Err(e) = written {
             app.dialogs.message("Save failed", e.to_string());
         }
     }
@@ -272,11 +216,12 @@ impl Launch {
                 Some(a) if a.len() > 7 && a[..7].eq_ignore_ascii_case("sftp://") => {
                     launch.files.push(std::path::PathBuf::from(a))
                 }
-                _ => launch
-                    .files
-                    .push(nex_core::wsl::normalize(&nex_session::instance::absolute(
-                        std::path::Path::new(&arg),
-                    ))),
+                // (its real name is looked up once there is a window)
+                _ => {
+                    let path = PathBuf::from(&arg);
+                    let path = std::path::absolute(&path).unwrap_or(path);
+                    launch.files.push(nex_core::wsl::normalize(&path));
+                }
             }
         }
         launch.files = crate::cmdline::expand(launch.files, launch.cmdline.recursive);
@@ -333,12 +278,51 @@ impl Launch {
 pub struct SessionHost {
     store: Option<Store>,
     claim: Option<nex_session::store::Claim>,
+    /// The files of the texts that are stored.
+    texts: Arc<Mutex<TextFiles>>,
     listener: Option<Listener>,
     /// The session is being written on a thread of its own.
     writing: Option<std::thread::JoinHandle<Written>>,
     /// Try to become the listener; off with `-multiInst`.
     listen: bool,
     next_listen_try: f64,
+}
+
+/// The text file of each stored text, by its document's lineage and revision.
+type TextFiles = HashMap<(u64, u64), String>;
+
+/// A session to be stored, whose texts are not put together yet.
+pub struct Unwritten {
+    pub session: nex_session::Session,
+    /// The texts of the tabs, by index, with their document's lineage and
+    /// revision.
+    pub texts: Vec<(usize, (u64, u64), nex_core::FrozenText)>,
+}
+
+impl Unwritten {
+    /// Stores the session: only the texts that `files` does not have are
+    /// put together and written.
+    fn store(self, store: &Store, files: &Mutex<TextFiles>) -> bool {
+        let Unwritten { mut session, texts } = self;
+        // left whole by a write that failed badly
+        let mut files = files.lock().unwrap_or_else(|e| e.into_inner());
+        let mut keys = Vec::new();
+        for (i, key, text) in texts {
+            let held = files.get(&key).filter(|f| store.holds(&session.id, f));
+            let tab = &mut session.tabs[i];
+            tab.text_file = held.cloned();
+            tab.text = held.is_none().then(|| text.into_text());
+            keys.push((i, key));
+        }
+        let Ok(stored) = store.save(&session) else {
+            return false;
+        };
+        *files = keys
+            .into_iter()
+            .filter_map(|(i, key)| Some((key, stored[i].clone()?)))
+            .collect();
+        true
+    }
 }
 
 /// How a write of the session went.
@@ -356,31 +340,30 @@ impl SessionHost {
         self.listener = None;
     }
 
-    pub fn save(&self, session: &nex_session::Session) -> bool {
+    pub fn save(&self, unwritten: Unwritten) -> bool {
         match (&self.store, &self.claim) {
-            (Some(store), Some(claim)) if claim.id == session.id => store.save(session).is_ok(),
+            (Some(store), Some(claim)) if claim.id == unwritten.session.id => {
+                unwritten.store(store, &self.texts)
+            }
             _ => false,
         }
     }
 
-    /// Writes the session that `session` puts together, both on another
+    /// Puts the texts together and writes the session, both on another
     /// thread: a large unsaved document takes a while, and the window goes
     /// on meanwhile. False when the session is not this window's to write.
-    pub fn save_aside(
-        &mut self,
-        id: &str,
-        session: impl FnOnce() -> nex_session::Session + Send + 'static,
-    ) -> bool {
+    pub fn save_aside(&mut self, unwritten: Unwritten) -> bool {
         // two writes at once would share the temporary file
         self.finish_writing();
         let store = match (&self.store, &self.claim) {
-            (Some(store), Some(claim)) if claim.id == id => store.clone(),
+            (Some(store), Some(claim)) if claim.id == unwritten.session.id => store.clone(),
             _ => return false,
         };
+        let files = self.texts.clone();
         let thread = std::thread::Builder::new().name("session".into());
         let begun = thread.spawn(move || {
             let begun = std::time::Instant::now();
-            let ok = store.save(&session()).is_ok();
+            let ok = unwritten.store(&store, &files);
             Written {
                 ok,
                 seconds: begun.elapsed().as_secs_f64(),
@@ -442,15 +425,14 @@ pub fn startup(app: &mut App, ctx: &egui::Context, launch: &Launch) {
                 if restored.is_some() {
                     app.session.id = session.id.clone();
                     app.session.desktop.claim = Some(claim);
+                    tell_unreadable(app, &store, &session);
                 } else {
                     // what came back goes on as another session: the stored
                     // one keeps the text of the rest
                     let id = crate::session::new_id();
                     app.session.desktop.claim = store.claim(&id);
                     app.session.id = id;
-                    let file = store.dir().join(format!("{}.json", session.id));
-                    let kept = file.with_extension("json.damaged");
-                    let _ = std::fs::rename(&file, &kept);
+                    let kept = store.set_aside(&session.id);
                     app.dialogs.message(
                         "Session",
                         format!(
@@ -478,6 +460,47 @@ pub fn startup(app: &mut App, ctx: &egui::Context, launch: &Launch) {
     }
 }
 
+/// Says which unsaved texts of the session could not be read.
+fn tell_unreadable(app: &mut App, store: &Store, session: &nex_session::Session) {
+    let lost = session.tabs.iter().filter(|t| t.text.is_none());
+    let lines: Vec<String> = lost
+        .filter_map(|t| {
+            let name = t.name.as_ref().unwrap_or(&t.untitled);
+            let kept = store.set_text_aside(&session.id, t.text_file.as_ref()?);
+            Some(match kept {
+                Some(kept) => format!("{name} (kept as \"{}\")", kept.display()),
+                None => name.clone(),
+            })
+        })
+        .collect();
+    if !lines.is_empty() {
+        app.dialogs.message(
+            "Session",
+            format!(
+                "The unsaved text of these documents could not be read:\n{}",
+                lines.join("\n")
+            ),
+        );
+    }
+}
+
+/// Leaves a program that was started to itself. Elsewhere than on Windows
+/// somebody has to take note of its end, or the system keeps an entry of it
+/// for as long as NotepadEX runs.
+pub fn let_go(child: std::process::Child) {
+    #[cfg(unix)]
+    {
+        let mut child = child;
+        // without a thread the entry stays, and nothing else is wrong
+        let _ = std::thread::Builder::new()
+            .name("started program".into())
+            .stack_size(64 * 1024)
+            .spawn(move || child.wait());
+    }
+    #[cfg(not(unix))]
+    drop(child);
+}
+
 /// Opens a stored session in a window of its own.
 pub fn reopen(id: &str) {
     if crate::outside::kept_in("new window", id) {
@@ -487,7 +510,8 @@ pub fn reopen(id: &str) {
         let _ = std::process::Command::new(exe)
             .arg("--session")
             .arg(id)
-            .spawn();
+            .spawn()
+            .map(let_go);
     }
 }
 
@@ -604,7 +628,7 @@ pub fn open_with_system(target: &str) -> std::io::Result<()> {
     } else {
         std::process::Command::new("xdg-open")
     };
-    command.arg(target).spawn().map(|_| ())
+    command.arg(target).spawn().map(let_go)
 }
 
 /// The system's alert sound, as Notepad++'s `MessageBeep`: the default
@@ -637,7 +661,7 @@ pub fn beep() {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map(|mut child| std::thread::spawn(move || child.wait()));
+            .map(let_go);
     }
 }
 
@@ -664,13 +688,13 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> std::io::Result<()> {
         std::process::Command::new("explorer")
             .arg(format!("/select,{}", path.display()))
             .spawn()
-            .map(|_| ())
+            .map(let_go)
     } else if cfg!(target_os = "macos") {
         std::process::Command::new("open")
             .arg("-R")
             .arg(path)
             .spawn()
-            .map(|_| ())
+            .map(let_go)
     } else {
         let dir = if path.is_dir() {
             path
@@ -692,18 +716,18 @@ pub fn open_terminal(dir: &std::path::Path, powershell: bool) -> std::io::Result
         let program = if powershell { "powershell" } else { "cmd" };
         let mut c = Command::new("cmd");
         c.args(["/C", "start", "", program]);
-        return c.current_dir(dir).spawn().map(|_| ());
+        return c.current_dir(dir).spawn().map(let_go);
     }
     if cfg!(target_os = "macos") {
         return Command::new("open")
             .args(["-a", "Terminal"])
             .arg(dir)
             .spawn()
-            .map(|_| ());
+            .map(let_go);
     }
     if powershell {
         if let Ok(child) = Command::new("pwsh").current_dir(dir).spawn() {
-            drop(child);
+            let_go(child);
             return Ok(());
         }
     }
@@ -718,7 +742,10 @@ pub fn open_terminal(dir: &std::path::Path, powershell: bool) -> std::io::Result
         "xterm",
     ] {
         match Command::new(term).current_dir(dir).spawn() {
-            Ok(_) => return Ok(()),
+            Ok(child) => {
+                let_go(child);
+                return Ok(());
+            }
             Err(e) => last = e,
         }
     }
@@ -1249,6 +1276,20 @@ fn linux_associate(ext: &str, register: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// Programs that ended are not kept as dead entries.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_started_program_is_let_go() {
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let entry = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+        super::let_go(child);
+        let began = std::time::Instant::now();
+        while entry.exists() {
+            assert!(began.elapsed().as_secs() < 20, "{} stays", entry.display());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     use super::*;
 
     #[test]

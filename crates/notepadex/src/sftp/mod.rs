@@ -172,10 +172,11 @@ pub fn intercept_open(app: &mut App, path: &Path) -> bool {
         }
         // a file of a remote folder is fetched fresh, unless a tab has it;
         // any other copy only when it is gone
-        let open_in_tab = app.tabs.iter().any(|t| t.doc.path.as_deref() == Some(path));
-        let in_folder = !open_in_tab && !path.is_dir() && nex_core::ssh::in_workspace(path);
-        if !path.exists() || in_folder {
-            if let Some((server, remote)) = remote_file(path) {
+        // (the disk is not asked about any other file: it can be a slow one)
+        if let Some((server, remote)) = remote_file(path) {
+            let open_in_tab = app.tabs.iter().any(|t| t.doc.path.as_deref() == Some(path));
+            let in_folder = !open_in_tab && !path.is_dir() && nex_core::ssh::in_workspace(path);
+            if !path.exists() || in_folder {
                 conn::download(app, server, remote, true);
                 return true;
             }
@@ -189,15 +190,19 @@ pub fn intercept_open(app: &mut App, path: &Path) -> bool {
 pub fn saved(app: &mut App, index: usize) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(path) = app.tabs.get(index).and_then(|t| t.doc.path.clone()) else {
-            return;
-        };
-        let Some((server, remote)) = remote_file(&path) else {
-            return;
-        };
-        conn::upload(app, server, remote, path, false);
+        if let Some(path) = app.tabs.get(index).and_then(|t| t.doc.path.clone()) {
+            saved_file(app, &path);
+        }
     }
     let _ = (app, index);
+}
+
+/// The local copy `path` of a remote file was written.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn saved_file(app: &mut App, path: &Path) {
+    if let Some((server, remote)) = remote_file(path) {
+        conn::upload(app, server, remote, path.to_path_buf(), false);
+    }
 }
 
 /// A connection of its own to `server` (the Explorer's listings), with the
@@ -207,11 +212,20 @@ pub fn saved(app: &mut App, index: usize) {
 pub(crate) fn connect(server: &Server) -> Result<conn::Session, String> {
     conn::connect(server, nex_core::ssh::password(server).as_deref()).map_err(|(text, auth)| {
         if auth {
-            format!("{text}\n\nType the password in File > {OPEN_FOLDER_TITLE} and connect again, or add your key to the SSH agent.")
+            login_hint(text)
         } else {
             text
         }
     })
+}
+
+/// What ssh said, with what to do about it when it refused the login.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn login_hint(text: String) -> String {
+    if !conn::refused(&text) {
+        return text;
+    }
+    format!("{text}\n\nType the password in File > {OPEN_FOLDER_TITLE} and connect again, or add your key to the SSH agent.")
 }
 
 /// The names in folder `path`: (name, folder, link).

@@ -99,10 +99,7 @@ fn indent_languages() -> &'static [&'static Language] {
             .filter(|l| {
                 !matches!(
                     l.lang_type,
-                    LangType::JS_EMBEDDED
-                        | LangType::SEARCHRESULT
-                        | LangType::USER
-                        | LangType::EXTERNAL
+                    LangType::JS_EMBEDDED | LangType::SEARCHRESULT | LangType::USER
                 )
             })
             .collect()
@@ -351,12 +348,11 @@ pub fn sync_page(title: &str, d: &mut DialogState) {
 
 /// The slider of "From Nth character" as its number, 1 to 9.
 pub fn from_nth(d: &DialogState) -> usize {
-    let v = d
-        .sliders
-        .get("IDC_AUTOC_CHAR_SLIDER")
-        .copied()
-        .unwrap_or(1.0);
-    (v.round() as usize).clamp(1, 9)
+    let v = d.sliders.get("IDC_AUTOC_CHAR_SLIDER");
+    // more than 9 was kept by versions whose page set the slider to the
+    // middle of 0 to 100 as soon as it was shown
+    v.filter(|v| (1.0..=9.0).contains(*v))
+        .map_or(1, |v| v.round() as usize)
 }
 
 /// `DelimiterSubDlg::getWarningText`.
@@ -539,7 +535,7 @@ pub fn editor_settings(
         "IDC_RADIO_AUTOINDENT_BASIC" => AutoIndent::Basic,
         _ => AutoIndent::Advanced,
     };
-    s.indent_kind = IndentKind::of(language.lang_type);
+    s.indent_kind = IndentKind::of(language.follows());
     s.markdown_tables = crate::markdown::is_markdown(app, index);
     // the pairs, strings and comments of the language (crate::brackets)
     let ext = (language.lang_type == LangType::EXTERNAL)
@@ -574,7 +570,7 @@ pub fn editor_settings(
         curly: a.checked("IDD_AUTOCCURLYBRACKET_CHECK"),
         double_quotes: a.checked("IDD_AUTOC_DOUBLEQUOTESCHECK"),
         quotes: a.checked("IDD_AUTOC_QUOTESCHECK"),
-        close_tag: match language.lang_type {
+        close_tag: match language.follows() {
             _ if !a.checked("IDD_AUTOCTAG_CHECK") => None,
             LangType::HTML => Some(true),
             LangType::XML => Some(false),
@@ -929,7 +925,7 @@ pub fn tag_marks(
     if !page.checked("IDC_CHECK_ENABLTAGSMATCHHILITE") || doc.has_multiple() {
         return Vec::new();
     }
-    let html = match language.lang_type {
+    let html = match language.follows() {
         LangType::XML => false,
         LangType::HTML | LangType::PHP | LangType::ASP | LangType::JSP => true,
         _ => return Vec::new(),

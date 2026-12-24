@@ -1,7 +1,7 @@
 //! The tools the MCP server offers, and how the window runs them.
 
 use crate::app::App;
-use nex_core::Document;
+use nex_core::{fs, Document};
 use serde_json::{json, Value};
 
 /// Tools that change documents or files: refused unless Preferences >
@@ -441,6 +441,7 @@ pub fn call(
         "run_command" => {
             let (name, id) = command_of(args)?;
             app.run_command(ctx, id);
+            crate::saving::wait_all(app);
             Ok(format!("Ran {name} ({}).", app.command_title(id)))
         }
         _ => Err(format!("Unknown tool: {name}")),
@@ -485,7 +486,7 @@ fn find_document(tabs: &[crate::app::Tab], active: usize, args: &Value) -> Resul
         }
     }
     let wanted = v.as_str().unwrap_or_default().trim();
-    let path = nex_core::fs::canonicalize(std::path::Path::new(wanted)).ok();
+    let path = fs::canonicalize(std::path::Path::new(wanted)).ok();
     tabs.iter()
         .position(|t| match (&t.doc.path, &path) {
             (Some(p), Some(w)) if p == w => true,
@@ -601,7 +602,7 @@ fn as_in_document(doc_text: &str, text: &str) -> String {
     }
 }
 
-fn replace_text(doc: &mut Document, args: &Value) -> Result<String, String> {
+pub fn replace_text(doc: &mut Document, args: &Value) -> Result<String, String> {
     let old = string(args, "old_text")?;
     let new = string(args, "new_text")?;
     let all = args
@@ -628,21 +629,12 @@ fn replace_text(doc: &mut Document, args: &Value) -> Result<String, String> {
         }
         _ => {}
     }
-    // byte offsets to char positions
-    let mut chars = Vec::with_capacity(hits.len());
-    let (mut byte, mut char_pos) = (0, 0);
-    for &h in &hits {
-        char_pos += text[byte..h].chars().count();
-        byte = h;
-        chars.push(char_pos);
-    }
-    let len = old.chars().count();
-    doc.begin_undo_group();
-    for &start in chars.iter().rev() {
-        doc.replace_range(start, start + len, &new);
-    }
-    doc.end_undo_group();
-    let (line, _) = line_col(doc, chars[0]);
+    let edits: Vec<_> = hits
+        .iter()
+        .map(|&at| (at..at + old.len(), new.clone()))
+        .collect();
+    doc.replace_many(&edits);
+    let (line, _) = line_col(doc, doc.offset_to_char(hits[0]));
     Ok(format!(
         "Replaced {} occurrence{} (the first at line {line}).",
         hits.len(),
@@ -739,10 +731,10 @@ fn search_tabs(tabs: &[crate::app::Tab], active: usize, args: &Value) -> Result<
 /// The file open_file opens: an absolute path of a file that exists.
 fn open_target(args: &Value) -> Result<std::path::PathBuf, String> {
     let path = std::path::PathBuf::from(string(args, "path")?.trim());
-    if !path.is_absolute() {
+    if !fs::is_absolute(&path) {
         return Err("Give an absolute path.".into());
     }
-    if !path.is_file() {
+    if !fs::is_file(&path) {
         return Err(format!("{} is not a file.", path.display()));
     }
     Ok(path)
@@ -750,8 +742,8 @@ fn open_target(args: &Value) -> Result<std::path::PathBuf, String> {
 
 fn open_file(app: &mut App, args: &Value) -> Result<String, String> {
     let path = open_target(args)?;
-    app.open_path(&path);
-    let canonical = nex_core::fs::canonicalize(&path).unwrap_or(path.clone());
+    crate::opening::open_now(app, &path);
+    let canonical = fs::canonicalize(&path).unwrap_or(path.clone());
     let i = app
         .tabs
         .iter()
@@ -781,7 +773,7 @@ fn resolve_in(base: Option<&std::path::Path>, path: &str) -> Result<std::path::P
     if path.as_os_str().is_empty() {
         return Err("The path is empty.".into());
     }
-    if path.is_absolute() {
+    if fs::is_absolute(&path) {
         return Ok(path);
     }
     let base = base.ok_or_else(|| {
@@ -813,8 +805,8 @@ fn create_file(app: &mut App, args: &Value) -> Result<String, String> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let existed = write_new_file(&app.tabs, &path, text, overwrite)?;
-    app.open_path(&path);
-    let canonical = nex_core::fs::canonicalize(&path).unwrap_or(path.clone());
+    crate::opening::open_now(app, &path);
+    let canonical = fs::canonicalize(&path).unwrap_or(path.clone());
     if let Some(i) = app
         .tabs
         .iter()
@@ -842,10 +834,10 @@ fn write_new_file(
     text: &str,
     overwrite: bool,
 ) -> Result<bool, String> {
-    if path.is_dir() {
+    if fs::is_dir(path) {
         return Err(format!("{} is a folder.", path.display()));
     }
-    let existed = path.exists();
+    let existed = fs::exists(path);
     if existed && !overwrite {
         return Err(format!(
             "{} already exists. Set overwrite to replace it, or choose another path.",
@@ -854,7 +846,7 @@ fn write_new_file(
     }
     // an open tab of the file with unsaved changes would lose them
     if existed {
-        let canonical = nex_core::fs::canonicalize(path).unwrap_or(path.to_path_buf());
+        let canonical = fs::canonicalize(path).unwrap_or(path.to_path_buf());
         if tabs
             .iter()
             .any(|t| t.doc.path.as_deref() == Some(&canonical) && t.doc.is_dirty())
@@ -866,7 +858,7 @@ fn write_new_file(
         }
     }
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
+        fs::create_dir_all(dir)
             .map_err(|e| format!("Cannot make the folder {}: {e}", dir.display()))?;
     }
     nex_core::safe_write::write(path, text)
@@ -879,7 +871,7 @@ fn save_as_target(args: &Value) -> Result<Option<std::path::PathBuf>, String> {
     match args.get("path").and_then(Value::as_str).map(str::trim) {
         Some(p) if !p.is_empty() => {
             let path = std::path::PathBuf::from(p);
-            if !path.is_absolute() {
+            if !fs::is_absolute(&path) {
                 return Err("Give an absolute path.".into());
             }
             Ok(Some(path))
@@ -900,10 +892,9 @@ fn save(app: &mut App, args: &Value) -> Result<String, String> {
     let i = document(app, args)?;
     match save_as_target(args)? {
         Some(path) => {
-            app.tabs[i]
-                .doc
-                .save_as(&path)
+            crate::csv_view::excel::saved_to(app, i, &path, |doc| doc.save_as(&path))
                 .map_err(|e| format!("Cannot save {}: {e}", path.display()))?;
+            crate::csv_view::excel::became(app, i);
             Ok(format!("Saved as {}.", path.display()))
         }
         None => {

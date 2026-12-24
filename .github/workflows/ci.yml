@@ -9,9 +9,12 @@ name: NotepadEX
 # CI runs only where it matters, not on every commit or feature PR:
 #
 # - Pull requests from `develop` into `main` run the full suite: formatting,
-#   the tests and Clippy on Windows, the editing speed, the web app
-#   (WebAssembly) build and the Windows release build with its installer
-#   tests and app artifacts.
+#   the tests and Clippy on Windows, the web app (WebAssembly) build and the
+#   Windows release build with its installer tests and app artifacts.
+#   New commits do not start it. The pull request stays a draft, which
+#   GitHub does not merge, until its last commit is there; "Ready for review"
+#   confirms that commit and starts the checks on it, once. If another commit
+#   follows, convert it back to a draft and mark it ready again.
 # - Pushes to `main` (the merge of such a pull request) run the same suite,
 #   because release.yml publishes a release only after CI passes on main.
 # - Feature pull requests, other pull requests and pushes to `develop` or any
@@ -19,6 +22,7 @@ name: NotepadEX
 # - It can be started by hand (Actions > NotepadEX > Run workflow) on
 #   `develop` or `main`, for example to get an app build of a new feature.
 #   Only those two branches build app artifacts.
+# - The editing speed is measured by speed.yml, only when started by hand.
 
 on:
   push:
@@ -27,13 +31,15 @@ on:
       - '**.md'
       - 'LICENSE'
   pull_request:
+    # Not opened, reopened or synchronize: those run on every commit.
+    types: [ready_for_review]
     branches: [main]
     paths-ignore:
       - '**.md'
       - 'LICENSE'
   workflow_dispatch:
 
-# A new push to a pull request cancels its older run. On main every commit
+# Marking a pull request ready again cancels its older run. On main every commit
 # gets its own run, so each release has a CI result.
 concurrency:
   group: notepadex-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
@@ -105,7 +111,9 @@ jobs:
     needs: detect
     if: needs.detect.outputs.rust == 'true'
     runs-on: windows-latest
-    timeout-minutes: 45
+    # with a cold cache (after a new Rust version) the tests alone take 37
+    # minutes; a job over its limit is cancelled and loses its log
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -123,28 +131,6 @@ jobs:
       - name: Clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets ${{ needs.detect.outputs.lockfile }} -- -D warnings
-
-  # Types, erases, pastes and scrolls in large documents, and fails when a
-  # frame takes too long (bench/README.md).
-  speed:
-    name: Editing speed
-    needs: detect
-    if: needs.detect.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          key: speed
-      - name: Install a display to run on
-        run: sudo apt-get update && sudo apt-get install -y xvfb libxkbcommon-x11-0 libgl1-mesa-dri
-      - name: Build
-        run: cargo build --release -p notepadex ${{ needs.detect.outputs.lockfile }}
-      - name: Measure editing
-        run: python3 bench/run.py --check
 
   # The web app is the same program compiled to WebAssembly and built by
   # Vercel with website/build-app.sh. This job runs that script, so a change
@@ -188,9 +174,9 @@ jobs:
     needs: detect
     if: needs.detect.outputs.rust == 'true'
     runs-on: windows-latest
-    # a build with a cold cache (after a Cargo.lock change) takes about 17
+    # a build with a cold cache (after a new Rust version) takes about 43
     # minutes before the installer is built and tested
-    timeout-minutes: 50
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -231,10 +217,19 @@ jobs:
           mkdir -p target/installer
           NEX_MSI_VERSION=0.0.1 installer/build.sh "${{ matrix.target }}" old
           mv dist/NotepadEX-old-* target/installer/
+      - name: Download the newest release, to test upgrading it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern '*-x64.msi' --dir target/released
+          # The same .msi is there under its old name too, for old updaters.
+          if compgen -G 'target/released/*-windows-x64.msi' >/dev/null; then
+            find target/released -name '*.msi' ! -name '*-windows-x64.msi' -delete
+          fi
       - name: Test the installer (silent install, upgrade, removal)
-        timeout-minutes: 5
+        timeout-minutes: 12
         shell: pwsh
-        run: installer/test/smoke.ps1 (Get-Item dist/*.msi).FullName (Get-Item target/installer/*.msi).FullName
+        run: installer/test/smoke.ps1 (Get-Item dist/*.msi).FullName (Get-Item target/installer/*.msi).FullName (Get-Item target/released/*.msi).FullName
       - name: Test the installer wizard
         timeout-minutes: 5
         shell: pwsh

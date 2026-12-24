@@ -219,9 +219,14 @@ pub struct LspView {
     pub squiggles_made: u64,
     /// The mistakes the grammar found (crate::syntax_errors).
     pub syntax: SyntaxMarks,
+    /// The errors of tasks (crate::build_errors).
+    pub build: SyntaxMarks,
     /// The server's hover text and the char range it is about.
     pub hover: Option<(usize, usize, String)>,
     pub completion: Option<CompletionList>,
+    /// The user closed the list: a server's answer does not open it again,
+    /// until the next request.
+    pub completion_closed: bool,
     pub calltip: Option<CallTip>,
     /// Inlay hints and code lens titles, drawn after the end of their
     /// line: line and text.
@@ -252,19 +257,31 @@ pub struct LspView {
 }
 
 impl LspView {
-    /// Everything to underline: what the server reports, and what the
-    /// grammar found where it reports nothing.
+    /// Closes the completion list, as the user asked. Whether there was one.
+    pub fn close_completion(&mut self) -> bool {
+        self.completion_closed = true;
+        self.completion.take().is_some()
+    }
+
+    /// Everything to underline: what the server and the tasks report, and
+    /// what the grammar found where they report nothing.
     pub fn underlined(&self) -> impl Iterator<Item = &Squiggle> {
-        self.squiggles.iter().chain(self.syntax.shown())
+        self.reported().chain(self.syntax.shown())
+    }
+
+    /// What the language server reports, and what tasks do on other lines.
+    pub fn reported(&self) -> impl Iterator<Item = &Squiggle> {
+        self.squiggles.iter().chain(self.build.shown())
     }
 }
 
-/// The incorrect syntax of a document, as its grammar sees it.
+/// The incorrect syntax of a document, as its grammar sees it, or the
+/// errors tasks found in it.
 #[derive(Debug, Clone, Default)]
 pub struct SyntaxMarks {
-    /// In order, and shared with crate::syntax.
+    /// Shared with crate::syntax or crate::build_errors.
     pub all: std::sync::Arc<Vec<Squiggle>>,
-    /// The indices in `all` of those left out, in order, as a language server reports an error on
+    /// The indices in `all` of those left out, in order, as a language server reports one on
     /// the same line.
     pub hidden: Vec<usize>,
 }
@@ -351,7 +368,7 @@ pub fn paint_squiggles(
 }
 
 /// Wavy underlines of one colour under char ranges `ranges` (the spell
-/// checker's misspelt words). `elsewhere`: the stretches (left, right,
+/// checker's misspelt words, the grammar checker's remarks). `elsewhere`: the stretches (left, right,
 /// bottom) of a range that is not on the grid of the rows.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_waves(
@@ -757,7 +774,9 @@ pub fn completion_key(view: &mut LspView, key: egui::Key) -> bool {
         egui::Key::PageDown => list.selected = (list.selected + MAX_ROWS).min(n - 1),
         egui::Key::PageUp => list.selected = list.selected.saturating_sub(MAX_ROWS),
         egui::Key::Enter | egui::Key::Tab => view.accept = Some(list.selected),
-        egui::Key::Escape => view.completion = None,
+        egui::Key::Escape => {
+            view.close_completion();
+        }
         _ => return false,
     }
     true

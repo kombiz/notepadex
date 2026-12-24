@@ -6,7 +6,7 @@
     ... change something, build again ...
     python3 bench/run.py --compare before.json
 
-    python3 bench/run.py --check    # fails when editing is slow
+    python3 bench/run.py --check    # fails when editing is slow, or the window hangs
 
 Every run starts with an empty settings folder and the documents made here,
 so two builds are measured on the same work. Compare numbers of one computer
@@ -137,8 +137,8 @@ def png(side: int) -> bytes:
 
 
 def mixed(folder: Path) -> list[str]:
-    """150 files of all kinds, one after the other: live logs (in the log
-    viewer, and followed with View > Monitoring), canvases, boards, diagrams,
+    """156 files of all kinds, one after the other: live logs (in the log
+    viewer, and followed with View > Monitoring), canvases, boards, drawings,
     pictures, tables, notebooks, short code and long code."""
     folder.mkdir()
     log = log_lines(0, 80_000)
@@ -168,19 +168,39 @@ def mixed(folder: Path) -> list[str]:
             "nbformat_minor": 5,
         }
     )
+    shapes = [
+        {"id": f"s{n}", "type": "rectangle", "x": n % 40 * 150, "y": n // 40 * 100,
+         "width": 120, "height": 60, "seed": n + 1}
+        for n in range(1_000)
+    ]
+    sketch = json.dumps(
+        {"type": "excalidraw", "version": 2, "elements": shapes, "appState": {}, "files": {}}
+    )
+    cells = "".join(
+        f'<mxCell id="c{n}" value="Box {n}" style="rounded=1;" vertex="1" parent="1">'
+        f'<mxGeometry x="{n % 40 * 150}" y="{n // 40 * 100}" width="120" height="60" '
+        'as="geometry"/></mxCell>'
+        for n in range(1_000)
+    )
+    drawio = (
+        '<mxfile><diagram id="p" name="Page-1"><mxGraphModel><root><mxCell id="0"/>'
+        f'<mxCell id="1" parent="0"/>{cells}</root></mxGraphModel></diagram></mxfile>'
+    )
     kinds = {
         "server.log": log,
         "followed.tail": log,
         "plan.canvas": canvas,
         "board.md": board,
         "diagram.uxf": UMLET.format(n=1),
+        "sketch.excalidraw": sketch,
+        "chart.drawio": drawio,
         "picture.png": png(400),
         "table.csv": "".join(f"{n},item {n},{n * 7 % 100}\n" for n in range(20_000)),
         "notebook.ipynb": notebook,
         "short.pl": "".join(PERL.format(n=n) for n in range(50)),
         "long.rs": long,
     }
-    for n in range(150):
+    for n in range(156):
         name, content = list(kinds.items())[n % len(kinds)]
         file = folder / f"{n:03}-{name}"
         if isinstance(content, bytes):
@@ -293,6 +313,26 @@ def documents(folder: Path) -> dict[str, list[str]]:
     }
 
 
+def work_files(folder: Path) -> dict[str, tuple[Path, Path | None]]:
+    """The files of the cases that do what can make the window hang, and
+    what they are compared with. `needle` is what is searched for."""
+    # 1 MB of code with 13,000 matches
+    code = folder / "work.rs"
+    text = "".join(RUST.format(n=n) for n in range(2_600))
+    code.write_text(text.replace("total", "needle", 13_000))
+    # with a change every few functions
+    other = folder / "other.rs"
+    other.write_text(code.read_text().replace("7 what a part", "7 how a part"))
+    # 50 MB of text with a match every 5,000 lines
+    large = folder / "large.txt"
+    line = "{n:07} the quick brown fox jumps over the lazy dog, again and again\n"
+    found = "{n:07} the quick brown fox looks for a needle in some very large file\n"
+    with large.open("w") as f:
+        for n in range(750_000):
+            f.write((line if n % 5_000 else found).format(n=n))
+    return {"work": (code, other), "large": (large, None)}
+
+
 # Settings of a case that are not the usual ones.
 CONFIG = {
     "live.md": """<NotepadPlus><GUIConfigs>
@@ -319,14 +359,41 @@ LIMITS = {
     "carets": (130, 300),
     "edited": (40, 150),
 }
+# The same for the cases `work` and `large`: the longest frame, which is how
+# long the window hangs.
+WORK_LIMITS = {
+    "work": {
+        "opening": 250,
+        "finding": 200,
+        "replacing": 300,
+        "undoing": 400,
+        "saving": 350,
+        "comparing": 450,
+    },
+    "large": {
+        "opening": 300,
+        "finding": 100,
+        "replacing": 350,
+        "undoing": 100,
+        "saving": 100,
+    },
+}
 # How often a case that is too slow is tried again: the computer may have
 # been busy with something else.
 RETRIES = 2
 
 
-def too_slow(values: dict[str, float]) -> list[str]:
-    """What took longer than LIMITS, a line each."""
+def too_slow(case: str, values: dict[str, float]) -> list[str]:
+    """What took longer than LIMITS or WORK_LIMITS, a line each."""
     found = []
+    if case in WORK_LIMITS:
+        for work, limit in WORK_LIMITS[case].items():
+            name = f"{work}_max_ms"
+            if name not in values:
+                found.append(f"{work} did not get done")
+            elif values[name] > limit:
+                found.append(f"{name} is {values[name]:.1f}, the limit is {limit}")
+        return found
     for step, limits in LIMITS.items():
         for name, limit in zip((f"{step}_ms", f"{step}_p95_ms"), limits):
             if name not in values:
@@ -336,12 +403,22 @@ def too_slow(values: dict[str, float]) -> list[str]:
     return found
 
 
-def run_once(exe: Path, case: str, files: list[str], folder: Path) -> dict[str, float]:
+def run_once(
+    exe: Path, case: str, files: list[str] | tuple[Path, Path | None], folder: Path
+) -> dict[str, float]:
     settings = Path(tempfile.mkdtemp(dir=folder))
     if case in CONFIG:
         (settings / "config.xml").write_text(CONFIG[case])
     out = settings / "result.json"
     env = dict(os.environ, NOTEPADEX_CONFIG_DIR=str(settings), NOTEPADEX_BENCH=str(out))
+    if case in WORK_LIMITS:
+        # it is changed: a copy for each run
+        for name, file in zip(("WORK", "OTHER"), files):
+            if file:
+                copy = settings / file.name
+                shutil.copyfile(file, copy)
+                env[f"NOTEPADEX_BENCH_{name}"] = str(copy)
+        files = []
     command = [str(exe), "-multiInst", *files]
     if sys.platform == "linux" and not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
         if not shutil.which("xvfb-run"):
@@ -351,7 +428,7 @@ def run_once(exe: Path, case: str, files: list[str], folder: Path) -> dict[str, 
         # .log files open in the log viewer, which follows them
         (settings / "logviewer.json").write_text('{"openLogFiles": true}')
     with Writer(files) if case == "mixed" else contextlib.nullcontext():
-        subprocess.run(command, env=env, timeout=180, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(command, env=env, timeout=600, stderr=subprocess.DEVNULL, check=True)
     return json.loads(out.read_text())
 
 
@@ -384,7 +461,7 @@ def main() -> None:
     parser.add_argument("--save", type=Path, help="write the numbers to this file")
     parser.add_argument("--compare", type=Path, help="show the numbers of this file beside them")
     parser.add_argument(
-        "--check", action="store_true", help="one run of each case; fail if editing is too slow"
+        "--check", action="store_true", help="one run of each case; fail if one is too slow"
     )
     args = parser.parse_args()
     exe = args.exe.resolve()
@@ -394,7 +471,7 @@ def main() -> None:
     slow = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         folder = Path(tmp)
-        cases = documents(folder)
+        cases = documents(folder) | work_files(folder)
         for name in args.case or []:
             if name not in cases:
                 sys.exit(f"no case {name}: there are {', '.join(cases)}")
@@ -405,7 +482,7 @@ def main() -> None:
             if args.check:
                 for _ in range(1 + RETRIES):
                     result[case] = run_once(exe, case, files, folder)
-                    found = too_slow(result[case])
+                    found = too_slow(case, result[case])
                     if not found:
                         break
                     print(*(f"  {line}" for line in found), sep="\n", file=sys.stderr)
@@ -419,7 +496,7 @@ def main() -> None:
     if args.save:
         args.save.write_text(json.dumps(result, indent=2) + "\n")
     if slow:
-        sys.exit("\nEditing is too slow:\n  " + "\n  ".join(slow))
+        sys.exit("\nToo slow:\n  " + "\n  ".join(slow))
 
 
 if __name__ == "__main__":
