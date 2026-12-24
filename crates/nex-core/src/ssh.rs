@@ -298,8 +298,8 @@ pub fn locate(local: &Path) -> Option<(Server, String)> {
     }
     let root = cache_root();
     remote_of(&root, local).or_else(|| {
-        let canonical = std::fs::canonicalize(&root).ok()?;
-        remote_of(&canonical, local)
+        let canonical = crate::fs::canonicalize(&root).ok()?;
+        remote_of(&canonical, &crate::fs::plain(local.to_path_buf()))
     })
 }
 

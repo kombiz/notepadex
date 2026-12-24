@@ -485,7 +485,7 @@ fn find_document(tabs: &[crate::app::Tab], active: usize, args: &Value) -> Resul
         }
     }
     let wanted = v.as_str().unwrap_or_default().trim();
-    let path = std::fs::canonicalize(wanted).ok();
+    let path = nex_core::fs::canonicalize(std::path::Path::new(wanted)).ok();
     tabs.iter()
         .position(|t| match (&t.doc.path, &path) {
             (Some(p), Some(w)) if p == w => true,
@@ -751,7 +751,7 @@ fn open_target(args: &Value) -> Result<std::path::PathBuf, String> {
 fn open_file(app: &mut App, args: &Value) -> Result<String, String> {
     let path = open_target(args)?;
     app.open_path(&path);
-    let canonical = std::fs::canonicalize(&path).unwrap_or(path.clone());
+    let canonical = nex_core::fs::canonicalize(&path).unwrap_or(path.clone());
     let i = app
         .tabs
         .iter()
@@ -814,7 +814,7 @@ fn create_file(app: &mut App, args: &Value) -> Result<String, String> {
         .unwrap_or(false);
     let existed = write_new_file(&app.tabs, &path, text, overwrite)?;
     app.open_path(&path);
-    let canonical = std::fs::canonicalize(&path).unwrap_or(path.clone());
+    let canonical = nex_core::fs::canonicalize(&path).unwrap_or(path.clone());
     if let Some(i) = app
         .tabs
         .iter()
@@ -854,7 +854,7 @@ fn write_new_file(
     }
     // an open tab of the file with unsaved changes would lose them
     if existed {
-        let canonical = std::fs::canonicalize(path).unwrap_or(path.to_path_buf());
+        let canonical = nex_core::fs::canonicalize(path).unwrap_or(path.to_path_buf());
         if tabs
             .iter()
             .any(|t| t.doc.path.as_deref() == Some(&canonical) && t.doc.is_dirty())
@@ -1336,7 +1336,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
         // never over a folder, or a tab with unsaved changes
         assert!(write_new_file(&[], &dir, "x", true).is_err());
-        let mut open = tab(1, "", Some(std::fs::canonicalize(&file).unwrap()));
+        let mut open = tab(1, "", Some(nex_core::fs::canonicalize(&file).unwrap()));
         open.doc.insert("unsaved");
         assert!(write_new_file(&[open], &file, "three", true)
             .unwrap_err()

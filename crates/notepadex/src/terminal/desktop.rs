@@ -1183,7 +1183,7 @@ fn open_path(
         return;
     }
     app.open_path(path);
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let real = nex_core::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let real = nex_core::wsl::normalize(&real);
     let tab = app.tab();
     if tab.doc.path.as_deref() != Some(&real) {

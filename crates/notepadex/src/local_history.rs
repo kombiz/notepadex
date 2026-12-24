@@ -74,7 +74,23 @@ pub fn root() -> PathBuf {
 }
 
 fn folder_of(root: &Path, path: &Path) -> PathBuf {
-    root.join(folder_name(path))
+    // older versions knew C:\x as \\?\C:\x on Windows, or as both: the
+    // folder that had the last save goes on
+    let text = path.to_string_lossy();
+    let long = match text.strip_prefix(r"\\") {
+        Some(share) => format!(r"\\?\UNC\{share}"),
+        None => format!(r"\\?\{text}"),
+    };
+    let [dir, old] = [path, Path::new(&long)].map(|p| root.join(folder_name(p)));
+    let saved = |d: &Path| {
+        let m = d.join("entries.json").metadata();
+        m.and_then(|m| m.modified()).ok()
+    };
+    if saved(&old) > saved(&dir) {
+        old
+    } else {
+        dir
+    }
 }
 
 /// The versions of `path`, oldest first.
@@ -483,6 +499,29 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_of_an_older_notepadex_stay() {
+        let root = std::env::temp_dir().join(format!("nex-history-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (old, new) in [
+            (r"\\?\C:\x\a.txt", r"C:\x\a.txt"),
+            (r"\\?\UNC\srv\x\a.txt", r"\\srv\x\a.txt"),
+        ] {
+            let (old, new) = (Path::new(old), Path::new(new));
+            assert!(record(&root, old, b"one", 1_000_000, "save").unwrap());
+            assert!(record(&root, new, b"two", 1_100_000, "save").unwrap());
+            assert_eq!(entries(&root, new).len(), 2);
+        }
+        // Save As, then opened again and saved: a folder of each name
+        let (old, new) = (Path::new(r"\\?\C:\b.txt"), Path::new(r"C:\b.txt"));
+        assert!(record(&root, new, b"one", 1_000_000, "save").unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(record(&root, old, b"two", 1_100_000, "save").unwrap());
+        assert!(record(&root, old, b"three", 1_200_000, "save").unwrap());
+        assert_eq!(entries(&root, new).len(), 2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn versions_are_kept_merged_and_capped() {

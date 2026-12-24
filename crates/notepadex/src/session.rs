@@ -425,6 +425,8 @@ fn doc_of(app: &App, t: &TabState) -> Option<Document> {
         },
         (None, None) => Document::new(),
     };
+    // older versions wrote \\?\C:\x
+    doc.path = doc.path.take().map(nex_core::fs::plain);
     if let Some(eol) = eol_from(&t.eol) {
         doc.eol = eol;
     }
@@ -566,9 +568,12 @@ fn open_tabs(app: &mut App, session: &Session, replace: bool) -> usize {
         }
         if !replace {
             if let Some(name) = &t.name {
-                if let Some(tab) = app.tabs.iter().find(|x| {
-                    x.doc.path.as_deref() == Some(std::path::Path::new(name)) && !x.split.shadow
-                }) {
+                let path = nex_core::fs::plain(name.into());
+                if let Some(tab) = app
+                    .tabs
+                    .iter()
+                    .find(|x| x.doc.path.as_deref() == Some(&path) && !x.split.shadow)
+                {
                     reused.push((k, tab.id));
                     continue;
                 }

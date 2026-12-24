@@ -375,7 +375,7 @@ fn number(args: &Value, key: &str) -> Option<usize> {
 
 /// The open tab of a file.
 pub(crate) fn tab_of(app: &App, path: &Path) -> Option<usize> {
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = nex_core::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     app.tabs
         .iter()
         .position(|t| t.doc.path.as_deref() == Some(canonical.as_path()))
@@ -724,7 +724,7 @@ pub fn call(
             std::fs::rename(&from, &to)
                 .map_err(|e| format!("Cannot move {}: {e}", from.display()))?;
             // an open tab follows its file
-            let canonical = std::fs::canonicalize(&to).unwrap_or(to.clone());
+            let canonical = nex_core::fs::canonicalize(&to).unwrap_or(to.clone());
             for t in &mut app.tabs {
                 if let Some(old) = t.doc.path.clone() {
                     if let Ok(rest) = old.strip_prefix(&from) {

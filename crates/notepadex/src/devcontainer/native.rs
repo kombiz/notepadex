@@ -417,8 +417,8 @@ fn opened(app: &mut App, ctx: &egui::Context, server: &Server, folder: &str) {
     );
     // the folder is the same one there when its devcontainer.json is:
     // with a volume or a folder of the image it is not
-    let canonical = std::fs::canonicalize(&local).unwrap_or(local);
-    let rel_config = std::fs::canonicalize(&config)
+    let canonical = nex_core::fs::canonicalize(&local).unwrap_or(local);
+    let rel_config = nex_core::fs::canonicalize(&config)
         .ok()
         .and_then(|c| c.strip_prefix(&canonical).map(slashes).ok());
     let mounted = rel_config.is_some_and(|rel| {
