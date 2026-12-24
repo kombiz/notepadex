@@ -91,11 +91,12 @@ unsafe fn is_old_range(l: isize, len: usize) -> bool {
         return false;
     }
     let [first, second] = *(l as *const [i64; 2]);
+    // memory of a program is from 64 KB to 2^47
+    let pointer = (0x1_0000..1 << 47).contains(&second);
     let beyond = |n: i64| n >> 32 != 0 && n > len as i64;
-    // to the end of the text, from a 32-bit position
-    let open = first < -1;
-    // user memory ends at 2^47
-    open || beyond(first) || (beyond(second) && second < 1 << 47)
+    // an end of -1 over a position
+    let open = first < 0 && first as i32 >= 0;
+    pointer && (open || beyond(first) || beyond(second))
 }
 
 /// How a plugin drew an indicator (`SCI_INDICSETSTYLE`, `SCI_INDICSETFORE`).
@@ -2757,10 +2758,10 @@ mod tests {
         ft.range.cp_min = 5;
         assert_eq!(f.send(SCI_FINDTEXT, 0, &mut ft as *mut _ as isize), -1);
         // the layout of today with the same messages
-        for max in [3, -1, isize::MAX] {
+        for (min, max) in [(0, 3), (-2, 3), (0, -1), (0, isize::MAX), (-2, 1 << 20)] {
             let mut tr = TextRange {
                 chrg: CharacterRange {
-                    cp_min: 0,
+                    cp_min: min,
                     cp_max: max,
                 },
                 text: buf.as_mut_ptr(),
