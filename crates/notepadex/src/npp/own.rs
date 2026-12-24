@@ -7,6 +7,7 @@
 use super::msgs::*;
 use super::win::{window_of, with_app, ScNotification};
 use crate::app::App;
+use nex_core::Document;
 use std::cell::Cell;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -39,9 +40,12 @@ pub fn repaint_missed(app: &App) {
 }
 
 /// The characters of a line with the column each starts at and the one
-/// after it: tabs go to the next stop, wide characters take two.
-fn columns(text: &str, tab: usize) -> impl Iterator<Item = (char, usize, usize)> + '_ {
-    crate::editor::columns(text.trim_end_matches(['\r', '\n']).chars(), 0, tab)
+/// after it: tabs go to the next stop, wide characters take two. Not those
+/// far beyond the window: a line can be megabytes long.
+fn columns(doc: &Document, line: usize, tab: usize) -> Vec<(char, usize, usize)> {
+    let start = doc.line_start(line);
+    let text = doc.slice(start, doc.line_end(line).min(start + MAX_COLUMNS));
+    crate::editor::columns(text.chars(), 0, tab).collect()
 }
 
 /// Text and background of the default style, 0xBBGGRR.
@@ -66,6 +70,7 @@ pub fn watch(app: &mut App, view: usize, f: impl FnOnce(&mut App) -> isize) -> i
         (
             tab.doc.revision(),
             tab.view.scroll_to_line,
+            tab.view.reveal_caret,
             colours(app, view),
         )
     };
@@ -95,17 +100,19 @@ fn page(app: &mut App, view: usize, rows: usize, cols: usize, cell: (i32, i32)) 
     let (tab, extra) = &mut app.npp.extra[view - FIRST];
     (extra.char_width, extra.line_height) = cell;
     let total = tab.doc.len_lines();
-    let top = tab
-        .view
-        .scroll_to_line
-        .take()
-        .unwrap_or(tab.view.visible_lines.0)
-        .min(total.saturating_sub(rows));
+    let scrolled = tab.view.scroll_to_line.take();
+    let mut top = scrolled.unwrap_or(tab.view.visible_lines.0);
+    // a console goes to its last line
+    if std::mem::take(&mut tab.view.reveal_caret) {
+        let line = tab.doc.line_of(tab.doc.sel.caret);
+        top = top.clamp((line + 1).saturating_sub(rows), line);
+    }
+    let top = top.min(total.saturating_sub(rows));
     tab.view.visible_lines = (top, (top + rows).min(total));
     let lines = (top..(top + rows + 1).min(total))
         .map(|line| {
             let mut out = Vec::new();
-            for (c, from, to) in columns(&tab.doc.line_text(line), extra.tab_width) {
+            for (c, from, to) in columns(&tab.doc, line, extra.tab_width) {
                 if from >= cols.min(MAX_COLUMNS) || out.len() >= 2 * MAX_COLUMNS {
                     break;
                 }
@@ -207,7 +214,8 @@ fn click(app: &mut App, view: usize, l: LPARAM) {
     let row = (y / extra.line_height.max(1)).max(0) as usize;
     let line = (tab.view.visible_lines.0 + row).min(tab.doc.len_lines().saturating_sub(1));
     let col = ((x - MARGIN) / extra.char_width.max(1)).max(0) as usize;
-    let chars = columns(&tab.doc.line_text(line), extra.tab_width)
+    let chars = columns(&tab.doc, line, extra.tab_width)
+        .into_iter()
         .take_while(|(_, _, to)| *to <= col)
         .count();
     let pos = tab.doc.line_start(line) + chars;
