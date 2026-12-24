@@ -428,27 +428,29 @@ pub fn dialog_keys_for(hwnd: HWND, add: bool) {
     });
 }
 
-/// The view of a Scintilla window. Its user data holds the view + 1; 0 is a
-/// window that a plugin made itself, with `CreateWindowEx` (AnalysePlugin's
-/// results): it gets a document of its own, never one of the user's.
-unsafe fn view_of(hwnd: HWND) -> Option<usize> {
-    match GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize {
-        0 => with_app(|app| {
-            let view = own_view(app);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, view as isize + 1);
-            view
-        }),
-        n => Some(n - 1),
-    }
+thread_local! {
+    /// The Scintilla windows by view: the two editors, then those of the
+    /// plugins. (Not in the window's user data: AnalysePlugin keeps
+    /// something of its own there.)
+    static SCI: std::cell::RefCell<Vec<HWND>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// A new view, 2 or higher, with an empty document.
-fn own_view(app: &mut App) -> usize {
+/// The view of a Scintilla window. One that a plugin made itself, with
+/// `CreateWindowEx` (AnalysePlugin's results), gets a view with a document
+/// of its own, never one of the user's.
+fn view_of(hwnd: HWND) -> Option<usize> {
+    SCI.with(|s| s.borrow().iter().position(|h| *h == hwnd))
+        .or_else(|| with_app(|app| own_view(app, hwnd)))
+}
+
+/// A new view, 2 or higher, with an empty document, for `hwnd`.
+fn own_view(app: &mut App, hwnd: HWND) -> usize {
     let n = app.npp.extra.len();
     let id = u64::MAX - 1 - n as u64;
     app.npp
         .extra
         .push((super::blank_tab(id), Default::default()));
+    SCI.with(|s| s.borrow_mut().push(hwnd));
     2 + n
 }
 
@@ -489,7 +491,17 @@ unsafe extern "system" fn sci_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             SetFocus(parent);
             0
         }
-        _ => DefWindowProcW(hwnd, msg, w, l),
+        _ => {
+            // Windows gives the handle to another window later
+            if msg == WM_NCDESTROY {
+                SCI.with(|s| {
+                    for h in s.borrow_mut().iter_mut().filter(|h| **h == hwnd) {
+                        *h = std::ptr::null_mut();
+                    }
+                });
+            }
+            DefWindowProcW(hwnd, msg, w, l)
+        }
     }
 }
 
@@ -522,7 +534,6 @@ pub fn create_sci(app: &mut App, parent: HWND) -> HWND {
         return std::ptr::null_mut();
     };
     let parent = if parent.is_null() { host.npp } else { parent };
-    let view = own_view(app);
     let class = wide(SCI_CLASS);
     // SAFETY: a hidden child window.
     unsafe {
@@ -540,7 +551,7 @@ pub fn create_sci(app: &mut App, parent: HWND) -> HWND {
             hinstance(),
             std::ptr::null(),
         );
-        SetWindowLongPtrW(h, GWLP_USERDATA, view as isize + 1);
+        own_view(app, h);
         h
     }
 }
@@ -667,10 +678,10 @@ impl Host {
         // SAFETY: a structure that lives for the call.
         unsafe { InitCommonControlsEx(&controls) };
         let class = wide(SCI_CLASS);
-        let sci = [0usize, 1].map(|view| {
+        let sci = [0, 1].map(|_| {
             // SAFETY: a hidden child window of the main window.
             unsafe {
-                let h = CreateWindowExW(
+                CreateWindowExW(
                     0,
                     class.as_ptr(),
                     std::ptr::null(),
@@ -683,11 +694,10 @@ impl Host {
                     std::ptr::null_mut(),
                     hinstance(),
                     std::ptr::null(),
-                );
-                SetWindowLongPtrW(h, GWLP_USERDATA, view as isize + 1);
-                h
+                )
             }
         });
+        SCI.with(|s| *s.borrow_mut() = sci.to_vec());
         // SAFETY: the main window's procedure is replaced by one that
         // hands everything it does not answer to the old one.
         unsafe {
