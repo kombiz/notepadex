@@ -2,27 +2,27 @@
 
 This is a fork of [iairu/notepadex](https://github.com/iairu/notepadex). Some
 things exist only here and never go upstream: this file, `verify.sh`,
-`.devcontainer/`, the last lines of `.gitignore`, and `impl Drop for Ui` at the
+`.devcontainer/`, `packaging/linux/update.sh`, the auto-updater that is off by
+default, the last lines of `.gitignore`, and `impl Drop for Ui` at the
 end of `crates/notepadex/src/uitest/driver.rs`.
 
 ## Branches
 
 | Branch | What it is |
 | --- | --- |
-| `develop` | A copy of upstream's `develop`. Never commit to it. |
-| `fork/main` | `develop`, plus what exists only here, plus the fixes accepted here. |
-| `task/<ID>/<slug>` | One fix. Starts at `develop`, so that it can go upstream as it is. |
+| `task/<ID>/<slug>` | One change. Starts at `develop`. |
+| `develop` | Where the changes come together: upstream's `develop`, plus what exists only here. |
+| `main` | What people run. Gets `develop` by pull request, never a commit of its own. |
 
-Update a task branch from `develop` only. Never merge `fork/main` into it, and
-never press "Update branch" on its pull request: both put the fork's own files
-into the fix.
+Upstream's own branch is `upstream/develop`. Its news come in with a task branch
+that merges it.
 
 ## The gate
 
 1. Write a test that fails without the fix. Fix it. Commit.
-2. Push the branch and open a draft pull request here, into `fork/main`.
+2. Push the branch and open a draft pull request here, into `develop`.
 3. Run the sandbox: `.devcontainer/verify-branch <branch>` from a checkout of
-   `fork/main`. It merges the branch into the newest `fork/main` in a throwaway
+   `develop`. It merges the branch into the newest `develop` in a throwaway
    worktree and runs `verify.sh` there, in E2B. Exit 0 is a pass. When E2B is
    not available, `.devcontainer/verify-branch <branch> docker` uses the Docker
    host that `verify-run` is set up with.
@@ -30,10 +30,24 @@ into the fix.
 5. Get two reviews of the exact commit, by `gpt-6.3-astra` and `gemini-4-neon`.
    Each posts its verdict on the pull request, with the full commit SHA.
 
-A new commit needs steps 3 to 5 again. Then merge it into `fork/main`.
+A new commit needs steps 3 to 5 again. Then merge it into `develop`.
 
-A pull request to upstream goes to its `develop`, from the same task branch,
-and only after the owner of this fork says yes to that pull request.
+A pull request to upstream needs a branch of its own, from `upstream/develop`
+with only the fix on it, and the yes of the owner of this fork to its exact
+change and text.
+
+## From `develop` to `main`
+
+Open a pull request from `develop` into `main` and merge it with a merge commit.
+What is in it has passed the gate already. GitHub also runs `ci.yml` for it, on
+Windows too; look at the result before the merge.
+
+`notepadex-update` (`packaging/linux/update.sh`) builds and installs `main` on a
+Linux computer, whenever its user wants to.
+
+The Release workflow is switched off in this fork's settings: it would publish a
+public release after every push to `main`. Do not switch it on without the
+owner's yes.
 
 ## What the sandbox checks
 

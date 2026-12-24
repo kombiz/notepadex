@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests a fix branch in the sandbox: fork/main, as it is on GitHub now, with
+# Tests a fix branch in the sandbox: develop, as it is on GitHub now, with
 # the branch merged in.
 #   .devcontainer/verify-branch <branch> [e2b|docker]
 # BASE=<commit> tests it on that commit instead.
@@ -9,7 +9,7 @@ branch=${1:?usage: verify-branch <branch> [e2b|docker]}
 backend=${2:-e2b}
 root=$(git rev-parse --path-format=absolute --git-common-dir)
 if [ -z "${BASE:-}" ]; then
-  git fetch -q origin fork/main
+  git fetch -q origin develop
   BASE=FETCH_HEAD
 fi
 base=$(git rev-parse --verify "$BASE^{commit}")

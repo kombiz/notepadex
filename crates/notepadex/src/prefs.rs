@@ -117,7 +117,8 @@ pub fn defaults(title: &str, d: &mut DialogState) {
                     "Enable on NotepadEX exit",
                 ],
             );
-            d.selected.insert("IDC_COMBO_AUTOUPDATE".to_string(), 1);
+            // off in this fork: it would install upstream's release over it
+            d.selected.insert("IDC_COMBO_AUTOUPDATE".to_string(), 0);
             d.set_checked("IDC_CHECK_ENABLEDOCSWITCHER", true);
             d.set_checked("IDC_CHECK_STYLEMRU", true);
             d.set_checked("IDC_CHECK_DETECTENCODING", true);
@@ -874,6 +875,8 @@ mod tests {
         assert!(d.checked("IDC_COMBO_SC_TECHNOLOGY_CHOICE#disabled"));
         assert_eq!(d.text("IDC_SC_TECHNOLOGY_STATIC"), RENDERING_NOTE);
         assert!(!d.checked("IDC_COMBO_AUTOUPDATE#disabled"));
+        // this fork: upstream's release must not replace it
+        assert_eq!(choice(&d, "IDC_COMBO_AUTOUPDATE"), 0);
         d.selected.insert("IDC_COMBO_FILEUPDATECHOICE".into(), 2);
         d.set_checked("IDC_CHECK_ENABLEDOCSWITCHER", false);
         sync_page("MISC.", &mut d);
