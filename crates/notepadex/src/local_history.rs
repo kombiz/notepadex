@@ -74,19 +74,23 @@ pub fn root() -> PathBuf {
 }
 
 fn folder_of(root: &Path, path: &Path) -> PathBuf {
-    let dir = root.join(folder_name(path));
-    // older versions knew C:\x as \\?\C:\x on Windows: its versions stay
-    // where they are
+    // older versions knew C:\x as \\?\C:\x on Windows, or as both: the
+    // folder that had the last save goes on
     let text = path.to_string_lossy();
     let long = match text.strip_prefix(r"\\") {
         Some(share) => format!(r"\\?\UNC\{share}"),
         None => format!(r"\\?\{text}"),
     };
-    let old = root.join(folder_name(Path::new(&long)));
-    if !dir.exists() && old.exists() {
-        return old;
+    let [dir, old] = [path, Path::new(&long)].map(|p| root.join(folder_name(p)));
+    let saved = |d: &Path| {
+        let m = d.join("entries.json").metadata();
+        m.and_then(|m| m.modified()).ok()
+    };
+    if saved(&old) > saved(&dir) {
+        old
+    } else {
+        dir
     }
-    dir
 }
 
 /// The versions of `path`, oldest first.
@@ -509,6 +513,13 @@ mod tests {
             assert!(record(&root, new, b"two", 1_100_000, "save").unwrap());
             assert_eq!(entries(&root, new).len(), 2);
         }
+        // Save As, then opened again and saved: a folder of each name
+        let (old, new) = (Path::new(r"\\?\C:\b.txt"), Path::new(r"C:\b.txt"));
+        assert!(record(&root, new, b"one", 1_000_000, "save").unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(record(&root, old, b"two", 1_100_000, "save").unwrap());
+        assert!(record(&root, old, b"three", 1_200_000, "save").unwrap());
+        assert_eq!(entries(&root, new).len(), 2);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

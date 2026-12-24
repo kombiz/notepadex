@@ -293,15 +293,17 @@ pub fn saves_dir() -> PathBuf {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn startup(app: &mut App) {
     for u in nex_core::safe_write::unfinished(&saves_dir()) {
+        // \\?\C:\x there, C:\x in the tabs
+        let path = nex_core::fs::plain(u.path.clone());
         let index = match app
             .tabs
             .iter()
-            .position(|t| !t.split.shadow && t.doc.path.as_ref() == Some(&u.path))
+            .position(|t| !t.split.shadow && t.doc.path.as_ref() == Some(&path))
         {
             Some(i) => i,
             None => {
                 let mut doc = nex_core::Document::from_bytes(&u.bytes);
-                doc.path = Some(u.path.clone());
+                doc.path = Some(path);
                 app.push_tab(doc, String::new());
                 app.tabs.len() - 1
             }
