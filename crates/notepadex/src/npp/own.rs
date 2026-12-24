@@ -45,7 +45,7 @@ pub fn repaint_missed(app: &App) {
 fn columns(doc: &Document, line: usize, tab: usize) -> Vec<(char, usize, usize)> {
     let start = doc.line_start(line);
     let text = doc.slice(start, doc.line_end(line).min(start + MAX_COLUMNS));
-    crate::editor::columns(text.chars(), 0, tab).collect()
+    crate::editor::columns(text.chars(), 0, tab.min(100)).collect()
 }
 
 /// Text and background of the default style, 0xBBGGRR.
@@ -117,7 +117,7 @@ fn page(app: &mut App, view: usize, rows: usize, cols: usize, cell: (i32, i32)) 
                     break;
                 }
                 if c == '\t' {
-                    out.resize(out.len() + (to - from).min(100), ' ' as u16);
+                    out.resize(out.len() + to - from, ' ' as u16);
                 } else {
                     out.extend_from_slice(c.encode_utf16(&mut [0; 2]));
                 }
