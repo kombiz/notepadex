@@ -682,11 +682,19 @@ pub fn history_text(s: &State) -> String {
 }
 
 pub fn parse_history(text: &str, s: &mut State) {
+    // older versions wrote \\?\C:\x, and may have C:\x too
+    let path = |v: &str| nex_core::fs::plain(v.into());
+    let add = |list: &mut Vec<PathBuf>, v: &str| {
+        let p = path(v);
+        if !list.contains(&p) {
+            list.push(p);
+        }
+    };
     for line in text.lines() {
         match line.split_once('=') {
-            Some(("lastdir", v)) if !v.is_empty() => s.last_dir = Some(PathBuf::from(v)),
-            Some(("recent", v)) if !v.is_empty() => s.recent.push(PathBuf::from(v)),
-            Some(("folder", v)) if !v.is_empty() => s.folders.push(PathBuf::from(v)),
+            Some(("lastdir", v)) if !v.is_empty() => s.last_dir = Some(path(v)),
+            Some(("recent", v)) if !v.is_empty() => add(&mut s.recent, v),
+            Some(("folder", v)) if !v.is_empty() => add(&mut s.folders, v),
             Some(("assoc", v)) if !v.is_empty() => s.registered.push(v.to_string()),
             _ => {}
         }
@@ -1183,6 +1191,20 @@ mod tests {
         assert_eq!(tab_name_from("  My: notes?  "), "My notes");
         assert_eq!(tab_name_from(""), "");
         assert_eq!(tab_name_from(&"x".repeat(100)).len(), 63);
+    }
+
+    /// Files closed before and after an update are one entry.
+    #[test]
+    fn long_windows_paths_in_the_history() {
+        let mut s = State::default();
+        let text =
+            "lastdir=\\\\?\\C:\\x\nrecent=\\\\?\\C:\\x\\a\nrecent=C:\\x\\a\nrecent=C:\\x\\b\n";
+        parse_history(text, &mut s);
+        assert_eq!(s.last_dir.as_deref(), Some(Path::new(r"C:\x")));
+        assert_eq!(
+            s.recent,
+            [PathBuf::from(r"C:\x\a"), PathBuf::from(r"C:\x\b")]
+        );
     }
 
     #[test]

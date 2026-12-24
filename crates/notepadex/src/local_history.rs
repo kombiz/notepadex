@@ -74,7 +74,19 @@ pub fn root() -> PathBuf {
 }
 
 fn folder_of(root: &Path, path: &Path) -> PathBuf {
-    root.join(folder_name(path))
+    let dir = root.join(folder_name(path));
+    // older versions knew C:\x as \\?\C:\x on Windows: its versions stay
+    // where they are
+    let text = path.to_string_lossy();
+    let long = match text.strip_prefix(r"\\") {
+        Some(share) => format!(r"\\?\UNC\{share}"),
+        None => format!(r"\\?\{text}"),
+    };
+    let old = root.join(folder_name(Path::new(&long)));
+    if !dir.exists() && old.exists() {
+        return old;
+    }
+    dir
 }
 
 /// The versions of `path`, oldest first.
@@ -483,6 +495,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_of_an_older_notepadex_stay() {
+        let root = std::env::temp_dir().join(format!("nex-history-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (old, new) in [
+            (r"\\?\C:\x\a.txt", r"C:\x\a.txt"),
+            (r"\\?\UNC\srv\x\a.txt", r"\\srv\x\a.txt"),
+        ] {
+            let (old, new) = (Path::new(old), Path::new(new));
+            assert!(record(&root, old, b"one", 1_000_000, "save").unwrap());
+            assert!(record(&root, new, b"two", 1_100_000, "save").unwrap());
+            assert_eq!(entries(&root, new).len(), 2);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn versions_are_kept_merged_and_capped() {

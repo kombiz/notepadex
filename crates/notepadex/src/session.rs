@@ -568,9 +568,12 @@ fn open_tabs(app: &mut App, session: &Session, replace: bool) -> usize {
         }
         if !replace {
             if let Some(name) = &t.name {
-                if let Some(tab) = app.tabs.iter().find(|x| {
-                    x.doc.path.as_deref() == Some(std::path::Path::new(name)) && !x.split.shadow
-                }) {
+                let path = nex_core::fs::plain(name.into());
+                if let Some(tab) = app
+                    .tabs
+                    .iter()
+                    .find(|x| x.doc.path.as_deref() == Some(&path) && !x.split.shadow)
+                {
                     reused.push((k, tab.id));
                     continue;
                 }
