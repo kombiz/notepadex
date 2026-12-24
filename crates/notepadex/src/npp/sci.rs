@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 /// `SCI_GETTEXTRANGE` and `SCI_FINDTEXT`: gone from the headers of
 /// Notepad++ 8.4 but still sent by older plugins. Since Notepad++ 8.3 their
 /// positions are pointer sized, the same layout as the "FULL" messages.
-/// Plugins built before that have [`OldText`].
+/// Plugins built before that have [`OldRange`].
 pub const SCI_GETTEXTRANGE: u32 = 2162;
 pub const SCI_FINDTEXT: u32 = 2150;
 
@@ -53,30 +53,49 @@ pub struct TextToFind {
     pub found: CharacterRange,
 }
 
-/// [`TextRange`] and [`TextToFind`] (which alone has `found`) as plugins
-/// built before Notepad++ 8.3 have them (DoxyIt): positions of 32 bits.
-/// Notepad++ itself fails on these.
+/// [`TextRange`] as plugins built before Notepad++ 8.3 have it (DoxyIt):
+/// positions of 32 bits. Notepad++ itself fails on these.
 #[repr(C)]
-pub struct OldText {
+pub struct OldRange {
     pub cp_min: i32,
     pub cp_max: i32,
     pub text: *mut u8,
+}
+
+/// The same for [`TextToFind`].
+#[repr(C)]
+pub struct OldFind {
+    pub range: OldRange,
     pub found: [i32; 2],
 }
 
-/// Whether the structure at `l` is an [`OldText`]. Read as the new one, its
-/// two positions are one number far beyond any document, or the pointer to
-/// its text is in the place of a position.
+impl OldRange {
+    fn chrg(&self) -> CharacterRange {
+        CharacterRange {
+            cp_min: self.cp_min as isize,
+            cp_max: self.cp_max as isize,
+        }
+    }
+}
+
+/// Whether the structure at `l` starts with an [`OldRange`]. Read as the
+/// one of today, its two positions are one number, or the pointer to its
+/// text is in the place of a position: both far beyond a document of `len`
+/// bytes. (Not told apart: an old range that ends at 0, with its text in the
+/// first 4 GB of the memory.)
 ///
 /// # Safety
-/// `l` points at a [`TextRange`], a [`TextToFind`] or an [`OldText`].
-unsafe fn is_old_text(l: isize) -> bool {
+/// `l` points at a [`TextRange`], a [`TextToFind`] or one of the old ones.
+unsafe fn is_old_range(l: isize, len: usize) -> bool {
     if cfg!(not(target_pointer_width = "64")) {
         return false;
     }
     let [first, second] = *(l as *const [i64; 2]);
-    let pointer = (1 << 32)..(1 << 47);
-    (first != -1 && first >> 32 != 0) || pointer.contains(&second)
+    let beyond = |n: i64| n >> 32 != 0 && n > len as i64;
+    // to the end of the text, from a 32-bit position
+    let open = first < -1;
+    // user memory ends at 2^47
+    open || beyond(first) || (beyond(second) && second < 1 << 47)
 }
 
 /// How a plugin drew an indicator (`SCI_INDICSETSTYLE`, `SCI_INDICSETFORE`).
@@ -1108,13 +1127,10 @@ impl Sci<'_> {
                     .first()
                     .map_or(0, |b| *b as i8 as isize)
             }
-            SCI_GETTEXTRANGE if l != 0 && is_old_text(l) => {
-                let old = &*(l as *const OldText);
+            SCI_GETTEXTRANGE if l != 0 && is_old_range(l, self.len()) => {
+                let old = &*(l as *const OldRange);
                 let mut new = TextRange {
-                    chrg: CharacterRange {
-                        cp_min: old.cp_min as isize,
-                        cp_max: old.cp_max as isize,
-                    },
+                    chrg: old.chrg(),
                     text: old.text,
                 };
                 self.message(
@@ -1124,14 +1140,11 @@ impl Sci<'_> {
                     effects,
                 )
             }
-            SCI_FINDTEXT if l != 0 && is_old_text(l) => {
-                let old = &mut *(l as *mut OldText);
+            SCI_FINDTEXT if l != 0 && is_old_range(l, self.len()) => {
+                let old = &mut *(l as *mut OldFind);
                 let mut new = TextToFind {
-                    chrg: CharacterRange {
-                        cp_min: old.cp_min as isize,
-                        cp_max: old.cp_max as isize,
-                    },
-                    text: old.text,
+                    chrg: old.range.chrg(),
+                    text: old.range.text,
                     found: CharacterRange::default(),
                 };
                 let at = self.message(SCI_FINDTEXTFULL, w, &mut new as *mut _ as isize, effects);
@@ -2721,28 +2734,27 @@ mod tests {
             (11, -1, "three"),
             (0, 0, ""),
         ] {
-            let mut tr = OldText {
+            let mut tr = OldRange {
                 cp_min: min,
                 cp_max: max,
                 text: buf.as_mut_ptr(),
-                // what is after it in the plugin's memory
-                found: [7, 7],
             };
             let n = f.send(SCI_GETTEXTRANGE, 0, &mut tr as *mut _ as isize);
             assert_eq!(n, text.len() as isize);
             assert_eq!(&buf[..=text.len()], format!("{text}\0").as_bytes());
-            assert_eq!(tr.found, [7, 7]);
         }
         let mut needle = *b"$(\0";
-        let mut ft = OldText {
-            cp_min: 0,
-            cp_max: 16,
-            text: needle.as_mut_ptr(),
+        let mut ft = OldFind {
+            range: OldRange {
+                cp_min: 0,
+                cp_max: 16,
+                text: needle.as_mut_ptr(),
+            },
             found: [0, 0],
         };
         assert_eq!(f.send(SCI_FINDTEXT, 0, &mut ft as *mut _ as isize), 4);
         assert_eq!(ft.found, [4, 6]);
-        ft.cp_min = 5;
+        ft.range.cp_min = 5;
         assert_eq!(f.send(SCI_FINDTEXT, 0, &mut ft as *mut _ as isize), -1);
         // the layout of today with the same messages
         for max in [3, -1, isize::MAX] {
