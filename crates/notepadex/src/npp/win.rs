@@ -22,6 +22,10 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
 };
+use windows_sys::Win32::UI::Controls::{
+    InitCommonControlsEx, ICC_BAR_CLASSES, ICC_COOL_CLASSES, ICC_USEREX_CLASSES, ICC_WIN95_CLASSES,
+    INITCOMMONCONTROLSEX,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -424,14 +428,39 @@ pub fn dialog_keys_for(hwnd: HWND, add: bool) {
     });
 }
 
-/// The window procedure of the two Scintilla windows.
+/// The view of a Scintilla window. Its user data holds the view + 1; 0 is a
+/// window that a plugin made itself, with `CreateWindowEx` (AnalysePlugin's
+/// results): it gets a document of its own, never one of the user's.
+unsafe fn view_of(hwnd: HWND) -> Option<usize> {
+    match GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize {
+        0 => with_app(|app| {
+            let view = own_view(app);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, view as isize + 1);
+            view
+        }),
+        n => Some(n - 1),
+    }
+}
+
+/// A new view, 2 or higher, with an empty document.
+fn own_view(app: &mut App) -> usize {
+    let n = app.npp.extra.len();
+    let id = u64::MAX - 1 - n as u64;
+    app.npp
+        .extra
+        .push((super::blank_tab(id), Default::default()));
+    2 + n
+}
+
+/// The window procedure of the Scintilla windows.
 unsafe extern "system" fn sci_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let view = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize;
     match msg {
         SCI_GETDIRECTFUNCTION => direct as *const () as isize,
         SCI_GETDIRECTSTATUSFUNCTION => direct_status as *const () as isize,
-        SCI_GETDIRECTPOINTER => view as isize + 1,
-        2000..=4999 => with_app(|app| super::sci_message(app, view, msg, w, l)).unwrap_or(0),
+        SCI_GETDIRECTPOINTER => view_of(hwnd).map_or(0, |view| view as isize + 1),
+        2000..=4999 => view_of(hwnd)
+            .and_then(|view| with_app(|app| super::sci_message(app, view, msg, w, l)))
+            .unwrap_or(0),
         // never shown: a shown child would cover the editor NotepadEX draws
         // (the main window clips its children) with pixels it never paints.
         // Plugins that show "their" Scintilla are refused.
@@ -450,11 +479,13 @@ unsafe extern "system" fn sci_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         // the focus goes to the editor of NotepadEX instead
         WM_SETFOCUS => {
             let parent = GetParent(hwnd);
-            with_app(|app| {
-                if let Some(i) = crate::views::shown(app, view == 1) {
-                    app.activate(i);
-                }
-            });
+            if let Some(view @ 0..=1) = view_of(hwnd) {
+                with_app(|app| {
+                    if let Some(i) = crate::views::shown(app, view == 1) {
+                        app.activate(i);
+                    }
+                });
+            }
             SetFocus(parent);
             0
         }
@@ -491,10 +522,10 @@ pub fn create_sci(app: &mut App, parent: HWND) -> HWND {
         return std::ptr::null_mut();
     };
     let parent = if parent.is_null() { host.npp } else { parent };
-    let view = 2 + app.npp.extra.len();
+    let view = own_view(app);
     let class = wide(SCI_CLASS);
     // SAFETY: a hidden child window.
-    let h = unsafe {
+    unsafe {
         let h = CreateWindowExW(
             0,
             class.as_ptr(),
@@ -509,14 +540,9 @@ pub fn create_sci(app: &mut App, parent: HWND) -> HWND {
             hinstance(),
             std::ptr::null(),
         );
-        SetWindowLongPtrW(h, GWLP_USERDATA, view as isize);
+        SetWindowLongPtrW(h, GWLP_USERDATA, view as isize + 1);
         h
-    };
-    let id = u64::MAX - 1 - app.npp.extra.len() as u64;
-    app.npp
-        .extra
-        .push((super::blank_tab(id), Default::default()));
-    h
+    }
 }
 
 /// The window procedure of a floating plugin panel's frame.
@@ -611,6 +637,8 @@ fn register_classes() {
     // harmlessly.
     unsafe {
         let mut wc: WNDCLASSW = std::mem::zeroed();
+        // plugins make windows of it too
+        wc.style = CS_GLOBALCLASS;
         wc.lpfnWndProc = Some(sci_proc);
         wc.hInstance = hinstance();
         wc.lpszClassName = sci.as_ptr();
@@ -630,6 +658,14 @@ impl Host {
     /// Makes the windows plugins talk to, on the main window `npp`.
     fn new(npp: HWND) -> Host {
         register_classes();
+        // Plugins use the controls that Notepad++'s own toolbar and dialogs
+        // set up: NppFTP makes a rebar without asking for it.
+        let controls = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_WIN95_CLASSES | ICC_COOL_CLASSES | ICC_BAR_CLASSES | ICC_USEREX_CLASSES,
+        };
+        // SAFETY: a structure that lives for the call.
+        unsafe { InitCommonControlsEx(&controls) };
         let class = wide(SCI_CLASS);
         let sci = [0usize, 1].map(|view| {
             // SAFETY: a hidden child window of the main window.
@@ -648,7 +684,7 @@ impl Host {
                     hinstance(),
                     std::ptr::null(),
                 );
-                SetWindowLongPtrW(h, GWLP_USERDATA, view as isize);
+                SetWindowLongPtrW(h, GWLP_USERDATA, view as isize + 1);
                 h
             }
         });
@@ -825,7 +861,8 @@ impl Host {
     }
 
     /// Takes a plugin's panel: docked on the side it asks for, or in a
-    /// floating frame. Hidden until the plugin shows it.
+    /// floating frame. It is shown at once, as in Notepad++: some plugins
+    /// (CSV Lint, MarkdownPanel) do not ask for it after this.
     pub fn add_panel(
         &mut self,
         data: &DockData,
@@ -909,6 +946,7 @@ impl Host {
                 placed: None,
             });
         }
+        self.show_panel(data.client, true);
     }
 
     pub fn show_panel(&mut self, client: HWND, show: bool) {
