@@ -34,6 +34,8 @@ pub mod sci;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
+mod own;
+#[cfg(windows)]
 mod win;
 
 use crate::app::App;
