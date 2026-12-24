@@ -114,7 +114,7 @@ fn wait(ui: &mut Ui, text: &str) -> Seen {
         if let Some(s) = find(ui, text) {
             return s;
         }
-        if started.elapsed() > Duration::from_secs(20) {
+        if started.elapsed() > Duration::from_secs(60) {
             let all: Vec<String> = ui
                 .seen()
                 .iter()

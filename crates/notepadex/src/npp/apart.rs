@@ -547,6 +547,13 @@ unsafe fn sci(view: usize, msg: u32, w: usize, l: isize) -> isize {
     if matches!(msg, SCI_GETCHARACTERPOINTER | SCI_GETRANGEPOINTER) {
         return text(view, if msg == SCI_GETRANGEPOINTER { w } else { 0 });
     }
+    if super::sci::may_be_old(msg) {
+        let len = sci(view, SCI_GETLENGTH, 0, 0) as usize;
+        let today = |msg, l| sci(view, msg, w, l);
+        if let Some(r) = super::sci::from_old(msg, l, len, today) {
+            return r;
+        }
+    }
     let mut picture = plugin(|p| {
         let picture = p.pictures.entry(view).or_default();
         picture.see(msg, w);

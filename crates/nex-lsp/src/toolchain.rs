@@ -586,7 +586,7 @@ fn detect_in(lang: Lang, places: &Places) -> Vec<Toolchain> {
     let mut found: Vec<Toolchain> = Vec::new();
     let mut seen = Vec::new();
     for (home, source) in homes {
-        let real = std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+        let real = nex_core::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
         if seen.contains(&real) {
             continue;
         }
@@ -613,7 +613,7 @@ fn order(t: &Toolchain) -> (bool, Vec<u64>) {
 fn on_path(lang: Lang) -> Option<PathBuf> {
     let found = crate::install::which_all(lang.program(), None, "");
     let program = found.into_iter().next()?;
-    let real = std::fs::canonicalize(program).ok()?;
+    let real = nex_core::fs::canonicalize(&program).ok()?;
     let dir = real.parent()?;
     if dir.file_name().is_some_and(|n| n == "bin") {
         dir.parent().map(Path::to_path_buf)

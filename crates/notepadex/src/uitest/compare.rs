@@ -184,6 +184,10 @@ fn a_comparison_beside_another_view() {
         let (mut ui, _) = compared(&text, &format!("{text}new\n"), true);
         let ctx = ui.h.ctx.clone();
         let comparison = ui.app().tab().id;
+        // (it went to the change at the end)
+        for _ in 0..60 {
+            ui.frame();
+        }
         ui.app().run_command(&ctx, IDM_VIEW_GOTO_ANOTHER_VIEW);
         ui.settle();
         for id in [IDM_VIEW_SYNSCROLLV, IDM_VIEW_SYNSCROLLH] {

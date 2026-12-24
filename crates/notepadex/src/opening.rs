@@ -639,8 +639,15 @@ fn ask(
     for (path, then) in list {
         // sftp://... and copies of remote files that are gone
         if crate::sftp::intercept_open(app, &path) {
-            if let (Some(then), Some(waiting)) = (then, app.sftp.opening.get_mut(&path)) {
+            let Some(then) = then else {
+                continue;
+            };
+            let copy = crate::sftp::document_path(&path);
+            if let Some(waiting) = app.sftp.opening.get_mut(&copy) {
                 waiting.push(then);
+            } else if app.tab().doc.path.as_ref() == Some(&copy) {
+                // open already, and in front now
+                then(app);
             }
             continue;
         }

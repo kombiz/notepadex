@@ -147,23 +147,35 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     let _ = (app, ctx);
 }
 
+/// The server and remote path of an `sftp://` URL that came as a path.
+#[cfg(not(target_arch = "wasm32"))]
+fn url_in(path: &Path) -> Option<(Server, String)> {
+    let text = path.to_string_lossy();
+    // `sftp:/x` is what a path normalizer leaves of `sftp://x`
+    if nex_core::ssh::strip_prefix_ci(&text, "sftp:/").is_some()
+        && nex_core::ssh::strip_prefix_ci(&text, "sftp://").is_none()
+    {
+        return parse_url(&format!("sftp://{}", text[6..].replace('\\', "/")));
+    }
+    parse_url(&text)
+}
+
+/// The path the document of `path` has, a path that [`intercept_open`] took:
+/// for a URL that of its local copy.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn document_path(path: &Path) -> PathBuf {
+    match url_in(path) {
+        Some((server, remote)) => local_path(&cache_root(), &server, &remote),
+        None => path.to_path_buf(),
+    }
+}
+
 /// `App::open_path` asks first: `sftp://` URLs, and local copies whose
 /// file is gone, are fetched from the server. True when it took the path.
 pub fn intercept_open(app: &mut App, path: &Path) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let text = path.to_string_lossy();
-        // `sftp:/x` is what a path normalizer leaves of `sftp://x`
-        let fixed;
-        let text = if nex_core::ssh::strip_prefix_ci(&text, "sftp:/").is_some()
-            && nex_core::ssh::strip_prefix_ci(&text, "sftp://").is_none()
-        {
-            fixed = format!("sftp://{}", text[6..].replace('\\', "/"));
-            fixed.as_str()
-        } else {
-            &text
-        };
-        if let Some((server, remote)) = parse_url(text) {
+        if let Some((server, remote)) = url_in(path) {
             conn::download(app, server, remote, true);
             return true;
         }

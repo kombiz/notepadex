@@ -100,3 +100,39 @@ fn a_second_launch_brings_its_switches() {
         assert!(!ui.app().tab().view.read_only);
     });
 }
+
+/// The switches reach a file on a server too: one that is open already, and
+/// one that is still on its way.
+#[test]
+fn switches_for_a_file_on_a_server() {
+    isolated("launch::switches_for_a_file_on_a_server", || {
+        let url = "sftp://me@nowhere.invalid/home/me/a.txt";
+        let (server, remote) = crate::sftp::parse_url(url).unwrap();
+        let copy = crate::sftp::local_path(&crate::sftp::cache_root(), &server, &remote);
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, "one\ntwo\nthree\n").unwrap();
+        let mut ui = Ui::sized(false, std::slice::from_ref(&copy), egui::vec2(900.0, 500.0));
+        let copy = ui.app().tab().doc.path.clone().unwrap();
+        ui.app().new_document();
+        let launch = |ui: &mut Ui, url: &str, switches: &[&str]| {
+            let request = nex_session::instance::Request {
+                files: vec![url.into()],
+                add_folders: false,
+                switches: switches.iter().map(ToString::to_string).collect(),
+            };
+            crate::cmdline::handed_over(ui.app(), request);
+            ui.settle();
+        };
+        launch(&mut ui, url, &["-n2", "-c3", "-ro"]);
+        let tab = ui.app().tab();
+        assert_eq!(tab.doc.path.as_ref(), Some(&copy));
+        assert_eq!((tab.doc.sel.caret, tab.view.read_only), (6, true));
+
+        // on its way: they wait with it (nothing is fetched here)
+        let later = copy.with_file_name("b.txt");
+        ui.app().sftp.opening.insert(later.clone(), Vec::new());
+        launch(&mut ui, &url.replace("a.txt", "b.txt"), &["-n3"]);
+        assert_eq!(ui.app().sftp.opening[&later].len(), 1);
+        assert_eq!(ui.app().tab().doc.sel.caret, 6);
+    });
+}

@@ -99,6 +99,48 @@ unsafe fn is_old_range(l: isize, len: usize) -> bool {
     pointer && (beyond || open)
 }
 
+/// Whether [`from_old`] is to look at message `msg`.
+pub fn may_be_old(msg: u32) -> bool {
+    matches!(msg, SCI_GETTEXTRANGE | SCI_FINDTEXT)
+}
+
+/// The message `msg` when it has a structure from before Notepad++ 8.3:
+/// `send` gets it with one of today (its number, and its `l`), and what that
+/// found goes into the old one. None for any other message. `len` is the
+/// length of the document in bytes.
+///
+/// # Safety
+/// `l` is what the plugin sent with `msg`.
+pub unsafe fn from_old(
+    msg: u32,
+    l: isize,
+    len: usize,
+    send: impl FnOnce(u32, isize) -> isize,
+) -> Option<isize> {
+    if !may_be_old(msg) || l == 0 || !is_old_range(l, len) {
+        return None;
+    }
+    if msg == SCI_GETTEXTRANGE {
+        let old = &*(l as *const OldRange);
+        let mut new = TextRange {
+            chrg: old.chrg(),
+            text: old.text,
+        };
+        return Some(send(SCI_GETTEXTRANGEFULL, &raw mut new as isize));
+    }
+    let old = &mut *(l as *mut OldFind);
+    let mut new = TextToFind {
+        chrg: old.range.chrg(),
+        text: old.range.text,
+        found: CharacterRange::default(),
+    };
+    let at = send(SCI_FINDTEXTFULL, &raw mut new as isize);
+    if at != -1 {
+        old.found = [new.found.cp_min as i32, new.found.cp_max as i32];
+    }
+    Some(at)
+}
+
 /// How a plugin drew an indicator (`SCI_INDICSETSTYLE`, `SCI_INDICSETFORE`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Indicator {
@@ -1273,6 +1315,13 @@ impl Sci<'_> {
         if let Some(r) = self.popup_message(msg, w, l) {
             return r;
         }
+        if may_be_old(msg) {
+            let len = self.len();
+            let today = |msg, l| self.message(msg, w, l, effects);
+            if let Some(r) = from_old(msg, l, len, today) {
+                return r;
+            }
+        }
         let wi = w as isize;
         match msg {
             // ----- text ----------------------------------------------------
@@ -1305,32 +1354,6 @@ impl Sci<'_> {
                 self.bytes(wi, wi + 1)
                     .first()
                     .map_or(0, |b| *b as i8 as isize)
-            }
-            SCI_GETTEXTRANGE if l != 0 && is_old_range(l, self.len()) => {
-                let old = &*(l as *const OldRange);
-                let mut new = TextRange {
-                    chrg: old.chrg(),
-                    text: old.text,
-                };
-                self.message(
-                    SCI_GETTEXTRANGEFULL,
-                    w,
-                    &mut new as *mut _ as isize,
-                    effects,
-                )
-            }
-            SCI_FINDTEXT if l != 0 && is_old_range(l, self.len()) => {
-                let old = &mut *(l as *mut OldFind);
-                let mut new = TextToFind {
-                    chrg: old.range.chrg(),
-                    text: old.range.text,
-                    found: CharacterRange::default(),
-                };
-                let at = self.message(SCI_FINDTEXTFULL, w, &mut new as *mut _ as isize, effects);
-                if at != -1 {
-                    old.found = [new.found.cp_min as i32, new.found.cp_max as i32];
-                }
-                at
             }
             SCI_GETTEXTRANGE | SCI_GETTEXTRANGEFULL => {
                 let Some(tr) = (l as *mut TextRange).as_mut() else {
@@ -2766,6 +2789,14 @@ mod tests {
             if !wire::passes(true, msg) {
                 return self.direct(msg, w, l);
             }
+            if may_be_old(msg) {
+                let len = self.direct(SCI_GETLENGTH, 0, 0) as usize;
+                let today = |msg, l| self.send(msg, w, l);
+                // SAFETY: the structures of the tests.
+                if let Some(r) = unsafe { from_old(msg, l, len, today) } {
+                    return r;
+                }
+            }
             self.picture.see(msg, w);
             let picture = self.picture.bytes();
             unsafe {
@@ -2929,6 +2960,14 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn text_ranges_of_old_plugins() {
+        // in a process of its own, and in this one
+        for send in [Fixture::send, Fixture::direct] {
+            old_ranges(send);
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    fn old_ranges(send: fn(&mut Fixture, u32, usize, isize) -> isize) {
         let mut f = Fixture::new("one $(two) three");
         let mut buf = vec![0u8; 24];
         for (min, max, text) in [(0, 3, "one"), (4, 10, "$(two)"), (11, -1, "three")] {
@@ -2937,7 +2976,7 @@ mod tests {
                 cp_max: max,
                 text: buf.as_mut_ptr(),
             };
-            let n = f.send(SCI_GETTEXTRANGE, 0, &mut tr as *mut _ as isize);
+            let n = send(&mut f, SCI_GETTEXTRANGE, 0, &mut tr as *mut _ as isize);
             assert_eq!(n, text.len() as isize);
             assert_eq!(&buf[..=text.len()], format!("{text}\0").as_bytes());
         }
@@ -2950,10 +2989,13 @@ mod tests {
             },
             found: [0, 0],
         };
-        assert_eq!(f.send(SCI_FINDTEXT, 0, &mut ft as *mut _ as isize), 4);
+        assert_eq!(send(&mut f, SCI_FINDTEXT, 0, &mut ft as *mut _ as isize), 4);
         assert_eq!(ft.found, [4, 6]);
         ft.range.cp_min = 5;
-        assert_eq!(f.send(SCI_FINDTEXT, 0, &mut ft as *mut _ as isize), -1);
+        assert_eq!(
+            send(&mut f, SCI_FINDTEXT, 0, &mut ft as *mut _ as isize),
+            -1
+        );
         // the layout of today with the same messages
         for (min, max) in [
             (0, 3),
@@ -2970,7 +3012,7 @@ mod tests {
                 },
                 text: buf.as_mut_ptr(),
             };
-            let n = f.send(SCI_GETTEXTRANGE, 0, &mut tr as *mut _ as isize);
+            let n = send(&mut f, SCI_GETTEXTRANGE, 0, &mut tr as *mut _ as isize);
             assert_eq!(n, if max == 3 { 3 } else { 16 });
         }
     }

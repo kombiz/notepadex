@@ -268,7 +268,7 @@ fn several_jobs() {
     super::isolated("agent::several_jobs", || {
         let app = super::work_dir().join("app");
         std::fs::create_dir_all(&app).unwrap();
-        let app = std::fs::canonicalize(app).unwrap();
+        let app = nex_core::fs::canonicalize(&app).unwrap();
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
                 .arg("-C")
