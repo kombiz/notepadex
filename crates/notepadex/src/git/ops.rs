@@ -325,7 +325,7 @@ mod run {
                 Some((distro, _)) => distro.windows_path(&w.path),
                 None => match nex_core::ssh::locate(root) {
                     Some((server, _)) => nex_core::ssh::local_of(&server, &w.path),
-                    None => nex_core::fs::canonicalize(&w.path)
+                    None => nex_core::fs::canonicalize(Path::new(&w.path))
                         .unwrap_or_else(|_| PathBuf::from(&w.path)),
                 },
             };
