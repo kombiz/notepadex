@@ -7,6 +7,7 @@
 use super::msgs::*;
 use super::win::{window_of, with_app, ScNotification};
 use crate::app::App;
+use std::cell::Cell;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::SetScrollInfo;
@@ -17,6 +18,31 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const FIRST: usize = 2;
 /// Pixels left of the text.
 const MARGIN: i32 = 4;
+/// No window shows more columns. (ExtTextOutW takes 8192 UTF-16 units.)
+const MAX_COLUMNS: usize = 4000;
+
+thread_local! {
+    /// A window was to be painted while the App could not be reached (a
+    /// file dialog was open).
+    static MISSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Once a frame: paints the windows that could not be painted.
+pub fn repaint_missed(app: &App) {
+    if !MISSED.with(|m| m.take()) {
+        return;
+    }
+    for hwnd in (0..app.npp.extra.len()).filter_map(|n| window_of(FIRST + n)) {
+        // SAFETY: a window of this program.
+        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+    }
+}
+
+/// The characters of a line with the column each starts at and the one
+/// after it: tabs go to the next stop, wide characters take two.
+fn columns(text: &str, tab: usize) -> impl Iterator<Item = (char, usize, usize)> + '_ {
+    crate::editor::columns(text.trim_end_matches(['\r', '\n']).chars(), 0, tab)
+}
 
 /// Text and background of the default style, 0xBBGGRR.
 fn colours(app: &App, view: usize) -> [u32; 2] {
@@ -62,9 +88,9 @@ struct Page {
     colours: [u32; 2],
 }
 
-/// The page of `rows` lines that view `view` shows, with chars of `cell`
-/// pixels.
-fn page(app: &mut App, view: usize, rows: usize, cell: (i32, i32)) -> Page {
+/// The page of `rows` lines and `cols` columns that view `view` shows, with
+/// chars of `cell` pixels.
+fn page(app: &mut App, view: usize, rows: usize, cols: usize, cell: (i32, i32)) -> Page {
     let colours = colours(app, view);
     let (tab, extra) = &mut app.npp.extra[view - FIRST];
     (extra.char_width, extra.line_height) = cell;
@@ -76,22 +102,20 @@ fn page(app: &mut App, view: usize, rows: usize, cell: (i32, i32)) -> Page {
         .unwrap_or(tab.view.visible_lines.0)
         .min(total.saturating_sub(rows));
     tab.view.visible_lines = (top, (top + rows).min(total));
-    let width = extra.tab_width.max(1);
     let lines = (top..(top + rows + 1).min(total))
         .map(|line| {
-            let mut text = String::new();
-            // no window is wider than this
-            for c in tab.doc.line_text(line).chars().take(4000) {
-                match c {
-                    '\t' => {
-                        let n = text.chars().count();
-                        text.extend(std::iter::repeat_n(' ', width - n % width));
-                    }
-                    '\r' | '\n' => {}
-                    c => text.push(c),
+            let mut out = Vec::new();
+            for (c, from, to) in columns(&tab.doc.line_text(line), extra.tab_width) {
+                if from >= cols.min(MAX_COLUMNS) || out.len() >= 2 * MAX_COLUMNS {
+                    break;
+                }
+                if c == '\t' {
+                    out.resize(out.len() + (to - from).min(100), ' ' as u16);
+                } else {
+                    out.extend_from_slice(c.encode_utf16(&mut [0; 2]));
                 }
             }
-            text.encode_utf16().collect()
+            out
         })
         .collect();
     Page {
@@ -118,7 +142,11 @@ unsafe fn paint(hwnd: HWND, view: usize) {
     let mut all: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut all);
     let rows = (all.bottom / cell.1).max(1) as usize;
-    let page = with_app(|app| page(app, view, rows, cell));
+    let cols = (all.right / cell.0).max(0) as usize + 1;
+    let page = with_app(|app| page(app, view, rows, cols, cell));
+    if page.is_none() {
+        MISSED.with(|m| m.set(true));
+    }
     if let Some(page) = &page {
         SetTextColor(dc, page.colours[0]);
         SetBkColor(dc, page.colours[1]);
@@ -163,7 +191,10 @@ unsafe fn scroll(hwnd: HWND, view: usize, to: impl FnOnce(isize, isize) -> isize
     with_app(|app| {
         let view = &mut app.npp.extra[view - FIRST].0.view;
         let (top, end) = view.visible_lines;
-        let to = to(top as isize, end.saturating_sub(top) as isize);
+        let rows = end.saturating_sub(top);
+        // from where the last step goes, painted or not
+        let top = view.scroll_to_line.unwrap_or(top);
+        let to = to(top as isize, rows as isize);
         view.scroll_to_line = Some(to.max(0) as usize);
     });
     InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -176,9 +207,10 @@ fn click(app: &mut App, view: usize, l: LPARAM) {
     let row = (y / extra.line_height.max(1)).max(0) as usize;
     let line = (tab.view.visible_lines.0 + row).min(tab.doc.len_lines().saturating_sub(1));
     let col = ((x - MARGIN) / extra.char_width.max(1)).max(0) as usize;
-    let text = tab.doc.line_text(line);
-    let len = text.trim_end_matches(['\r', '\n']).chars().count();
-    let pos = tab.doc.line_start(line) + col.min(len);
+    let chars = columns(&tab.doc.line_text(line), extra.tab_width)
+        .take_while(|(_, _, to)| *to <= col)
+        .count();
+    let pos = tab.doc.line_start(line) + chars;
     tab.doc.set_caret(pos, false);
 }
 
@@ -204,7 +236,11 @@ pub unsafe fn window(hwnd: HWND, view: usize, msg: u32, w: WPARAM, l: LPARAM) ->
             info.cbSize = std::mem::size_of::<SCROLLINFO>() as u32;
             info.fMask = SIF_TRACKPOS;
             GetScrollInfo(hwnd, SB_VERT, &mut info);
-            scroll(hwnd, view, |top, rows| match (w & 0xFFFF) as i32 {
+            let code = (w & 0xFFFF) as i32;
+            if code == SB_ENDSCROLL {
+                return Some(0);
+            }
+            scroll(hwnd, view, |top, rows| match code {
                 SB_LINEUP => top - 1,
                 SB_LINEDOWN => top + 1,
                 SB_PAGEUP => top - rows,

@@ -1572,6 +1572,7 @@ pub fn frame(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame) {
         return;
     }
     changes(app);
+    own::repaint_missed(app);
     super::popups_frame(app, &mut super::tell);
     toolbar_textures(app, ctx);
     // the Scintilla windows have the size of the views: plugins measure
