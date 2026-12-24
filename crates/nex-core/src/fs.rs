@@ -159,9 +159,10 @@ mod host {
             .collect())
     }
 
-    /// `path` without links, `.` and `..`.
+    /// `path` without links, `.` and `..`, written as Windows shows it
+    /// ([`plain`](super::plain)).
     pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
-        std::fs::canonicalize(path)
+        std::fs::canonicalize(path).map(super::plain)
     }
 
     pub fn is_absolute(path: &Path) -> bool {
@@ -293,9 +294,63 @@ mod host {
 
 pub use host::*;
 
+/// `C:\x` for the `\\?\C:\x` and `\\srv\x` for the `\\?\UNC\srv\x` that
+/// [`std::fs::canonicalize`] gives on Windows: what the user knows the file
+/// as, and what Notepad++ plugins and other programs can read. Any other
+/// path stays as it is, and so does a name that only the long form can hold
+/// (`nul`, or one that ends with a dot).
+pub fn plain(path: PathBuf) -> PathBuf {
+    let short = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .and_then(|s| match s.strip_prefix(r"UNC\") {
+            Some(share) => Some(format!(r"\\{share}")),
+            // not \\?\Volume{...}\x
+            None => (s.as_bytes().get(1..3) == Some(br":\")).then(|| s.to_owned()),
+        })
+        .map(PathBuf::from);
+    match short {
+        // Windows would read such a name as another one
+        Some(s) if cfg!(windows) && std::path::absolute(&s).ok().as_ref() != Some(&s) => path,
+        Some(s) => s,
+        None => path,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_windows_paths() {
+        for (long, short) in [
+            (r"\\?\C:\a b\x.txt", r"C:\a b\x.txt"),
+            (r"\\?\C:\", r"C:\"),
+            (r"\\?\UNC\srv\share\x", r"\\srv\share\x"),
+            (r"\\?\Volume{1}\x", r"\\?\Volume{1}\x"),
+            (r"C:\x", r"C:\x"),
+            (r"\\srv\share\x", r"\\srv\share\x"),
+            ("/home/me/x", "/home/me/x"),
+        ] {
+            assert_eq!(plain(long.into()), Path::new(short));
+        }
+    }
+
+    /// Without the long form Windows opens `nul` and `a` for these.
+    #[test]
+    #[cfg(windows)]
+    fn names_that_need_the_long_form() {
+        for name in [r"\\?\C:\x\nul", r"\\?\C:\x\a.", r"\\?\C:\x\a "] {
+            assert_eq!(plain(name.into()), Path::new(name));
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn canonical_paths_are_plain() {
+        let dir = canonicalize(&std::env::temp_dir()).unwrap();
+        assert!(!dir.to_string_lossy().starts_with(r"\\?\"), "{dir:?}");
+    }
 
     #[test]
     fn tidy_paths() {

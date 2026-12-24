@@ -105,7 +105,7 @@ fn replaces_and_undoes(dark: bool) {
     // Local History has them as they were, under the path a tab has
     let root = crate::local_history::root();
     for (path, was) in [(&main, code), (&notes, text)] {
-        let path = &std::fs::canonicalize(path).unwrap();
+        let path = &nex_core::fs::canonicalize(path).unwrap();
         let all = crate::local_history::entries(&root, path);
         assert_eq!(all.len(), 1, "{path:?}");
         assert_eq!(all[0].source, "replace");

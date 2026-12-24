@@ -425,6 +425,8 @@ fn doc_of(app: &App, t: &TabState) -> Option<Document> {
         },
         (None, None) => Document::new(),
     };
+    // older versions wrote \\?\C:\x
+    doc.path = doc.path.take().map(nex_core::fs::plain);
     if let Some(eol) = eol_from(&t.eol) {
         doc.eol = eol;
     }
