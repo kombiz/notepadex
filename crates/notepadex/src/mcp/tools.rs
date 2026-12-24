@@ -485,7 +485,7 @@ fn find_document(tabs: &[crate::app::Tab], active: usize, args: &Value) -> Resul
         }
     }
     let wanted = v.as_str().unwrap_or_default().trim();
-    let path = nex_core::fs::canonicalize(Path::new(wanted)).ok();
+    let path = nex_core::fs::canonicalize(std::path::Path::new(wanted)).ok();
     tabs.iter()
         .position(|t| match (&t.doc.path, &path) {
             (Some(p), Some(w)) if p == w => true,
