@@ -79,10 +79,10 @@ impl OldRange {
 }
 
 /// Whether the structure at `l` starts with an [`OldRange`]. Read as the
-/// one of today, its two positions are one number, or the pointer to its
-/// text is in the place of a position: both far beyond a document of `len`
-/// bytes. (Not told apart: an old range that ends at 0, with its text in the
-/// first 4 GB of the memory.)
+/// one of today, its two positions are one number far beyond a document of
+/// `len` bytes, or a negative one, and the pointer to its text is in the
+/// place of the second. (An old range that ends at 0 looks like one of
+/// today, and is read as one.)
 ///
 /// # Safety
 /// `l` points at a [`TextRange`], a [`TextToFind`] or one of the old ones.
@@ -93,10 +93,10 @@ unsafe fn is_old_range(l: isize, len: usize) -> bool {
     let [first, second] = *(l as *const [i64; 2]);
     // memory of a program is from 64 KB to 2^47
     let pointer = (0x1_0000..1 << 47).contains(&second);
-    let beyond = |n: i64| n >> 32 != 0 && n > len as i64;
+    let beyond = first >> 32 != 0 && first > len as i64;
     // an end of -1 over a position
     let open = first < 0 && first as i32 >= 0;
-    pointer && (open || beyond(first) || beyond(second))
+    pointer && (beyond || open)
 }
 
 /// How a plugin drew an indicator (`SCI_INDICSETSTYLE`, `SCI_INDICSETFORE`).
@@ -2729,12 +2729,7 @@ mod tests {
     fn text_ranges_of_old_plugins() {
         let mut f = Fixture::new("one $(two) three");
         let mut buf = vec![0u8; 24];
-        for (min, max, text) in [
-            (0, 3, "one"),
-            (4, 10, "$(two)"),
-            (11, -1, "three"),
-            (0, 0, ""),
-        ] {
+        for (min, max, text) in [(0, 3, "one"), (4, 10, "$(two)"), (11, -1, "three")] {
             let mut tr = OldRange {
                 cp_min: min,
                 cp_max: max,
@@ -2758,7 +2753,14 @@ mod tests {
         ft.range.cp_min = 5;
         assert_eq!(f.send(SCI_FINDTEXT, 0, &mut ft as *mut _ as isize), -1);
         // the layout of today with the same messages
-        for (min, max) in [(0, 3), (-2, 3), (0, -1), (0, isize::MAX), (-2, 1 << 20)] {
+        for (min, max) in [
+            (0, 3),
+            (-2, 3),
+            (0, -1),
+            (0, isize::MAX),
+            (-2, 1 << 20),
+            (0, 1 << 40),
+        ] {
             let mut tr = TextRange {
                 chrg: CharacterRange {
                     cp_min: min,
