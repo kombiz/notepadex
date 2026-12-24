@@ -555,7 +555,9 @@ pub fn create_sci(app: &mut App, parent: HWND) -> HWND {
             hinstance(),
             std::ptr::null(),
         );
-        own_view(app, h);
+        if !h.is_null() {
+            own_view(app, h);
+        }
         h
     }
 }
@@ -960,30 +962,39 @@ impl Host {
                 placed: None,
             });
         }
-        self.show_panel(data.client, true);
     }
 
-    pub fn show_panel(&mut self, client: HWND, show: bool) {
+    /// Marks a panel shown or hidden, and gives the windows that change with
+    /// it: the dock places a docked one on the next frame.
+    fn mark_shown(&mut self, client: HWND, show: bool) -> Vec<HWND> {
         let Some(p) = self.panels.iter_mut().find(|p| p.client == client) else {
-            return;
+            return Vec::new();
         };
         p.visible = show;
-        if p.frame.is_null() {
-            // docked: the dock places it on the next frame
-            if show {
-                self.dock_tab[p.side] = Some(client);
-            } else {
-                p.placed = None;
-                // SAFETY: the panel's window.
-                unsafe { ShowWindow(client, SW_HIDE) };
-            }
-            return;
+        if !p.frame.is_null() {
+            return vec![p.client, p.frame];
         }
+        if show {
+            self.dock_tab[p.side] = Some(client);
+            return Vec::new();
+        }
+        p.placed = None;
+        vec![client]
+    }
+}
+
+/// Shows or hides a panel (`NPPM_DMMSHOW`), with the App reachable: its
+/// window may ask the editor something, and its frame remembers its place.
+pub fn show_panel(app: &mut App, client: HWND, show: bool) {
+    let windows = match app.npp.host.as_mut() {
+        Some(h) => h.mark_shown(client, show),
+        None => return,
+    };
+    for w in windows {
         // SAFETY: windows of the panel.
-        unsafe {
-            ShowWindow(p.client, if show { SW_SHOW } else { SW_HIDE });
-            ShowWindow(p.frame, if show { SW_SHOW } else { SW_HIDE });
-        }
+        call(app, || unsafe {
+            ShowWindow(w, if show { SW_SHOW } else { SW_HIDE })
+        });
     }
 }
 

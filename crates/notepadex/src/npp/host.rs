@@ -815,14 +815,13 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if let Some(h) = app.npp.host.as_mut() {
                 if !h.panels.iter().any(|p| p.client == data.client) {
                     h.add_panel(data, &floats);
+                    win::show_panel(app, data.client, true);
                 }
             }
             TRUE
         }
         NPPM_DMMSHOW | NPPM_DMMHIDE => {
-            if let Some(h) = app.npp.host.as_mut() {
-                h.show_panel(l as HWND, msg == NPPM_DMMSHOW);
-            }
+            win::show_panel(app, l as HWND, msg == NPPM_DMMSHOW);
             TRUE
         }
         NPPM_DMMUPDATEDISPINFO => {
@@ -837,10 +836,10 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         NPPM_DMMVIEWOTHERTAB => {
             let name = from_wide(l as *const u16);
-            if let Some(h) = app.npp.host.as_mut() {
-                if let Some(client) = h.panels.iter().find(|p| p.name == name).map(|p| p.client) {
-                    h.show_panel(client, true);
-                }
+            let host = app.npp.host.as_ref();
+            let panel = host.and_then(|h| h.panels.iter().find(|p| p.name == name));
+            if let Some(client) = panel.map(|p| p.client) {
+                win::show_panel(app, client, true);
             }
             TRUE
         }
