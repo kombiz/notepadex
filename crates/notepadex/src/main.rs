@@ -332,7 +332,33 @@ fn main() -> eframe::Result {
     if result.is_ok() && code != 0 {
         std::process::exit(code);
     }
+    // there is no console to read the error in
+    #[cfg(windows)]
+    if let Err(e) = &result {
+        no_window(e);
+    }
     result
+}
+
+/// Says why NotepadEX has no window: mostly a computer or a virtual machine
+/// without a graphics driver.
+#[cfg(windows)]
+fn no_window(e: &eframe::Error) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let text = wide(&format!(
+        "NotepadEX cannot open its window.\n\n{e}\n\nIt draws with OpenGL 2.0 or later. \
+         Install or update the driver of the graphics card."
+    ));
+    // SAFETY: two NUL terminated strings that live for the call.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            wide("NotepadEX").as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
 }
 
 /// The web app: runs in the canvas with the id `notepadex` of the page that
