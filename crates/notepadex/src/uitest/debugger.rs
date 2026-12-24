@@ -114,7 +114,7 @@ fn wait(ui: &mut Ui, text: &str) -> Seen {
         if let Some(s) = find(ui, text) {
             return s;
         }
-        if started.elapsed() > Duration::from_secs(60) {
+        if started.elapsed() > Duration::from_secs(20) {
             let all: Vec<String> = ui
                 .seen()
                 .iter()
@@ -256,6 +256,12 @@ fn an_adapter_of_an_extension_on_a_server() {
                 bin.display()
             ),
         );
+        // the /etc/profile of some systems (Debian) sets PATH anew
+        std::fs::write(
+            std::path::Path::new(&std::env::var_os("HOME").unwrap()).join(".profile"),
+            format!("PATH='{}':$PATH\n", bin.display()),
+        )
+        .unwrap();
         // SAFETY: this process runs this test only, and no thread of it
         // reads the environment yet.
         unsafe {

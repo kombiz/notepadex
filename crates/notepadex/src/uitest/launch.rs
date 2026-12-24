@@ -106,6 +106,18 @@ fn a_second_launch_brings_its_switches() {
 #[test]
 fn switches_for_a_file_on_a_server() {
     isolated("launch::switches_for_a_file_on_a_server", || {
+        // the folder of the copies has another name too, as a home folder
+        // behind a link has
+        #[cfg(unix)]
+        {
+            let real = work_dir().join("copies");
+            std::fs::create_dir_all(&real).unwrap();
+            let link = work_dir().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            // SAFETY: this process runs this test only, and no thread of it
+            // reads the environment yet.
+            unsafe { std::env::set_var("NOTEPADEX_SFTP_CACHE", link) };
+        }
         let url = "sftp://me@nowhere.invalid/home/me/a.txt";
         let (server, remote) = crate::sftp::parse_url(url).unwrap();
         let copy = crate::sftp::local_path(&crate::sftp::cache_root(), &server, &remote);

@@ -68,9 +68,13 @@ use nex_core::ssh::cache_root as ssh_cache_root;
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub use nex_core::ssh::{local_path, parse_url, Server};
 
-/// Where the copies of remote files are kept (see `nex_core::ssh`).
+/// Where the copies of remote files are kept (see `nex_core::ssh`), by its
+/// real name: that is what the documents of the copies have.
 pub fn cache_root() -> PathBuf {
-    ssh_cache_root()
+    let root = ssh_cache_root();
+    // (it has none before it is there)
+    let _ = nex_core::fs::create_dir_all(&root);
+    nex_core::fs::canonicalize(&root).unwrap_or(root)
 }
 
 /// The server and remote path of a document's file, when it is the local
