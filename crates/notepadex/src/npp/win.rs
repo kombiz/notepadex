@@ -525,7 +525,11 @@ unsafe extern "system" fn sci_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
 /// `SCI_GETDIRECTFUNCTION`: the function plugins call instead of sending
 /// messages; `ptr` is what `SCI_GETDIRECTPOINTER` gave (the view + 1).
 pub unsafe extern "C" fn direct(ptr: isize, msg: u32, w: usize, l: isize) -> isize {
-    let view = (ptr - 1).max(0) as usize;
+    // 0: a window that had no view yet when its pointer was asked for
+    if ptr < 1 {
+        return 0;
+    }
+    let view = ptr as usize - 1;
     let answer =
         |app: &mut App| own::watch(app, view, |app| super::sci_message(app, view, msg, w, l));
     with_app(answer).unwrap_or(0)
