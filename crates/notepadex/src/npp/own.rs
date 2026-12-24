@@ -66,8 +66,9 @@ pub fn watch(app: &mut App, view: usize, f: impl FnOnce(&mut App) -> isize) -> i
         return f(app);
     }
     let look = |app: &App| {
-        let tab = &app.npp.extra[view - FIRST].0;
+        let (tab, extra) = &app.npp.extra[view - FIRST];
         (
+            extra.tab_width,
             tab.doc.revision(),
             tab.view.scroll_to_line,
             tab.view.reveal_caret,
