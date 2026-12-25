@@ -7,7 +7,7 @@
 //! `copilot_related` does it learn the project's folders and keep the
 //! documents of the other tabs it got before.
 
-use super::{edit_of, fits_at, predict, related, tell, AiComplete, Pending, Sent, Stage};
+use super::{edit_of, fits_at, predict, private, tell, AiComplete, Pending, Sent, Stage};
 use crate::app::App;
 use crate::editor::{Ghost, NextEdit};
 use egui::RichText;
@@ -501,19 +501,9 @@ pub(super) fn ask(
     let uri = |t: &crate::app::Tab| server::uri_of(t.doc.path.as_deref(), t.id);
     let tab = &app.tabs[di];
     let doc = &tab.doc;
-    let private = |t: &crate::app::Tab| {
-        t.doc.is_encrypted() || t.doc.path.as_deref().is_some_and(related::is_secret)
-    };
-    let kept = if doc.len_bytes() > MAX_BYTES {
-        Some("AI completion: the document is too large for Copilot")
-    } else if private(tab) {
-        Some("AI completion: a file that may hold secrets is not sent to Copilot")
-    } else {
-        None
-    };
-    if let Some(why) = kept {
+    if doc.len_bytes() > MAX_BYTES {
         if forced {
-            app.notify(ctx, why);
+            app.notify(ctx, "AI completion: the document is too large for Copilot");
         }
         app.ai_complete.plan.clear();
         return Sent::Nothing;

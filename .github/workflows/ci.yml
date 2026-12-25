@@ -201,10 +201,23 @@ jobs:
         with:
           cache-on-failure: true
           key: ${{ matrix.target }}
+      # Fork: it has no releases of its own. Looked up once, so that the build
+      # is newer than the release that the installer test upgrades.
+      - name: Find the newest release
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo iairu/notepadex --json tagName --jq .tagName)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       # With the version in Cargo.toml the auto-updater would replace this
       # build by the newest release, which is older.
       - name: Give the build the version of the next release
-        run: .github/scripts/stamp-version.sh "$(.github/scripts/next-version.sh)"
+        env:
+          NEWEST: ${{ steps.newest.outputs.tag }}
+        run: |
+          version=$(.github/scripts/next-version.sh "$NEWEST")
+          .github/scripts/stamp-version.sh "$version"
       - name: Build
         run: cargo build --workspace --release ${{ needs.detect.outputs.lockfile }} --target ${{ matrix.target }}
       - name: Collect the program files
@@ -220,9 +233,9 @@ jobs:
       - name: Download the newest release, to test upgrading it
         env:
           GH_TOKEN: ${{ github.token }}
+          NEWEST: ${{ steps.newest.outputs.tag }}
         run: |
-          # Fork: it has no releases of its own.
-          gh release download --repo iairu/notepadex --pattern '*-x64.msi' --dir target/released
+          gh release download "$NEWEST" --repo iairu/notepadex --pattern '*-x64.msi' --dir target/released
           # The same .msi is there under its old name too, for old updaters.
           if compgen -G 'target/released/*-windows-x64.msi' >/dev/null; then
             find target/released -name '*.msi' ! -name '*-windows-x64.msi' -delete

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prints the version of the next automatic release (a push to main).
 #
-#   .github/scripts/next-version.sh
+#   .github/scripts/next-version.sh [newest release tag]
 #
 # The version in Cargo.toml is the floor: when it is above the newest release
 # tag (someone bumped it on purpose, for a new minor or major version), it is
@@ -15,12 +15,14 @@ if [ -z "$cargo_version" ]; then
   exit 1
 fi
 
-# Fork: it has no tags. Its builds are newer than upstream's newest release.
-latest=$(git ls-remote --tags --refs https://github.com/iairu/notepadex 'v*' | sed 's#.*refs/tags/v##' |
-  grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+# Fork: it has no tags. Its builds are newer than upstream's newest release,
+# which CI names, because it tests upgrading that same one.
+tags=${1-$(git ls-remote --tags --refs https://github.com/iairu/notepadex 'v*' | sed 's#.*refs/tags/##')}
+latest=$(sed 's/^v//' <<<"$tags" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
 
 if [ -z "$latest" ]; then
-  echo "$cargo_version"
+  echo "error: no release of upstream found" >&2
+  exit 1
 elif [ "$(printf '%s\n%s\n' "$latest" "$cargo_version" | sort -V | tail -n 1)" = "$cargo_version" ] &&
   [ "$cargo_version" != "$latest" ]; then
   echo "$cargo_version"
