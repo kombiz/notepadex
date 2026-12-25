@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Tests a fix branch in the sandbox: develop, as it is on GitHub now, with
 # the branch merged in.
-#   .devcontainer/verify-branch <branch> [e2b|docker]
+#   .devcontainer/verify-branch <branch> [docker|e2b]
 # BASE=<commit> tests it on that commit instead.
 # The merge stays in its own worktree, so that `verify-run publish` can use it.
 set -euo pipefail
-branch=${1:?usage: verify-branch <branch> [e2b|docker]}
-backend=${2:-e2b}
+branch=${1:?usage: verify-branch <branch> [docker|e2b]}
+backend=${2:-docker}
 root=$(git rev-parse --path-format=absolute --git-common-dir)
 if [ -z "${BASE:-}" ]; then
   git fetch -q origin develop
