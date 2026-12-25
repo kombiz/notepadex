@@ -15,6 +15,10 @@ pub fn handles(id: i32) -> bool {
 
 pub const TITLE: &str = "Markdown Preview";
 
+/// The most bytes of a document that is not Markdown: it is read anew in
+/// every frame.
+const MOST_OF_OTHERS: usize = 1 << 20;
+
 /// How high a line of the preview is, in sizes of its font.
 const LINE_HEIGHT: f32 = 1.5;
 
@@ -56,21 +60,84 @@ pub fn panel_ui(app: &mut App, ui: &mut Ui) {
     ui.allocate_rect(room, egui::Sense::hover());
 }
 
+/// The buttons over the preview.
+fn bar(app: &mut App, ui: &mut Ui, text: &str) {
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    let size = egui::vec2(ui.available_width(), 26.0);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.add_space(8.0);
+        let copy = ui.button("Copy").on_hover_text(
+            "Copies all of it with its formatting, for a mail or a word processor. \
+             Where only text goes, it is the Markdown.",
+        );
+        if copy.clicked() {
+            let html = to_html(text);
+            crate::platform::copy_formats(ui.ctx(), text, None, Some(&html));
+            app.notify(ui.ctx(), "Copied with its formatting");
+        }
+    });
+}
+
+/// `text` as HTML for the clipboard. Pictures are their description, as the
+/// program that gets it cannot open them.
+fn to_html(text: &str) -> String {
+    struct Plain;
+    impl nex_convert::html_out::Page for Plain {
+        fn code(&mut self, _lang: &str, _text: &str) -> Option<String> {
+            None
+        }
+        fn diagram(&mut self, source: &str) -> String {
+            format!("<pre>{}</pre>", nex_convert::esc(source))
+        }
+        fn image(&mut self, image: &nex_convert::Image) -> String {
+            nex_convert::esc(&image.alt)
+        }
+    }
+    let convert = || {
+        let doc = nex_convert::markdown::read(text);
+        let assets = nex_convert::Assets {
+            images: &Default::default(),
+            diagram: &|_| Err(String::new()),
+            svg_to_png: &|_, _| Err(String::new()),
+            to_png: &|_| Err(String::new()),
+            fallback_title: "",
+            now: "",
+        };
+        let out = nex_convert::html_out::fragment(&doc, &assets, &mut Plain);
+        String::from_utf8_lossy(&out.bytes).into_owned()
+    };
+    // lists and quotes can lie deep in each other
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::thread::scope(|s| {
+        let deep = std::thread::Builder::new().stack_size(32 << 20);
+        let made = deep
+            .spawn_scoped(s, convert)
+            .ok()
+            .and_then(|t| t.join().ok());
+        made.unwrap_or_else(|| format!("<pre>{}</pre>", nex_convert::esc(text)))
+    });
+    #[cfg(target_arch = "wasm32")]
+    convert()
+}
+
 fn preview_ui(app: &mut App, ui: &mut Ui) {
     let index = crate::views::document_index(app, app.active.min(app.tabs.len() - 1));
     if crate::note_query::ui::is_base(app, index) {
         base_ui(app, ui, index);
         return;
     }
-    if !is_markdown(app, index) {
+    // any text can be looked at, also one that has no file yet
+    let doc = &app.tabs[index].doc;
+    if doc.is_outside() || !is_markdown(app, index) && doc.len_bytes() > MOST_OF_OTHERS {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.label("Open a Markdown document (.md) to see it rendered here.");
+            ui.label("This file is too large to be shown as Markdown.");
         });
         return;
     }
     let text = app.tabs[index].doc.text();
+    bar(app, ui, &text);
     let id = egui::Id::unique(("markdown_preview", app.tabs[index].id));
     crate::md_images::install(ui.ctx());
     // a font with a bold, which the window's has not (umlet/paint.rs)
@@ -96,7 +163,12 @@ fn preview_ui(app: &mut App, ui: &mut Ui) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(20, 14))
+                .inner_margin(egui::Margin {
+                    left: 20,
+                    right: 20,
+                    top: 0,
+                    bottom: 14,
+                })
                 .show(ui, |ui| {
                     // headings larger than the text, and strong text
                     // stronger than the rest (the window's styles have
@@ -427,6 +499,23 @@ mod tests {
             text.replace("[ ]", "[x]")
         );
         assert_eq!(super::with_players("a ![](b.ogg) c").0, "a ![](b.ogg) c");
+    }
+
+    #[test]
+    fn html_for_the_clipboard() {
+        let html =
+            super::to_html("# A & B\n\nSome **strong** [link](https://example.com/).\n\n- One\n");
+        for part in [
+            "<h1",
+            "A &amp; B",
+            "<strong>strong</strong>",
+            "href=\"https://example.com/\"",
+            "<li>",
+        ] {
+            assert!(html.contains(part), "{part}: {html}");
+        }
+        // so deep that a small stack would end the program
+        assert!(!super::to_html(&"> ".repeat(3000)).is_empty());
     }
 
     #[test]

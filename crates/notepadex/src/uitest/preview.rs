@@ -73,3 +73,66 @@ fn light() {
 fn dark() {
     isolated("preview::dark", || drawn(true));
 }
+
+/// Text selected in the preview is what Ctrl+C copies, not the line of the
+/// caret in the editor.
+#[test]
+fn selected_text_is_copied() {
+    isolated("preview::selected_text_is_copied", || {
+        let mut ui = open(
+            false,
+            Some("a.md"),
+            "# Title\n\nSome **strong** words.\n\n- One\n- Two\n",
+        );
+        ui.app().tab().view.focus = true;
+        ui.settle();
+        let place = |ui: &Ui, label: &str| {
+            let all = ui.seen().into_iter();
+            let mut found = all.filter(|s| {
+                [&s.label, &s.value].contains(&&label.to_string()) && s.rect.left() > 700.0
+            });
+            found.next().unwrap_or_else(|| panic!("no {label}")).rect
+        };
+        let (from, to) = (place(&ui, "Title"), place(&ui, "One"));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        ui.hover(from.left_center());
+        ui.h.event(button(from.left_center(), true));
+        ui.frame();
+        let end = to.right_center();
+        for part in [0.3, 0.6, 1.0] {
+            ui.h.event(egui::Event::PointerMoved(
+                from.left_center().lerp(end, part),
+            ));
+            ui.frame();
+        }
+        ui.h.event(button(end, false));
+        ui.settle();
+        ui.shot("selected");
+        ui.h.event(egui::Event::Copy);
+        ui.settle();
+        assert_eq!(ui.clipboard, "Title\nSome strong words.\nOne");
+    });
+}
+
+/// A document that was not saved yet, and a file that is no Markdown.
+#[test]
+fn any_text_is_shown() {
+    isolated("preview::any_text_is_shown", || {
+        for name in [None, Some("notes.txt")] {
+            let mut ui = open(false, name, "# Title\n\nSome words.\n");
+            let title = |s: &super::driver::Seen| s.value == "Title" || s.label == "Title";
+            assert!(ui.seen().iter().any(title), "{name:?}");
+            // all of it is copied; as text it is the Markdown
+            let copy = ui.seen().into_iter();
+            // (the toolbar has one too)
+            let copy = copy.filter(|s| s.label == "Copy").next_back();
+            ui.click_at(copy.unwrap().rect.center());
+            assert_eq!(ui.clipboard, "# Title\n\nSome words.\n", "{name:?}");
+        }
+    });
+}
