@@ -62,6 +62,8 @@ pub fn is_secret(path: &Path) -> bool {
         || name.contains("secret")
         || name.contains("credential")
         || name.contains("password")
+        // NotepadEX's own, where there is no keychain
+        || name.contains("apikey")
 }
 
 impl Sources {
@@ -220,6 +222,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         for s in [
             ".env",
+            "apiKeys.json",
             ".env.local",
             "server.pem",
             "id_rsa",
