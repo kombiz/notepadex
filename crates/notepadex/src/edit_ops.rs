@@ -212,9 +212,12 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) -> bool {
             crate::editor::request_paste(ctx);
         }
         IDM_EDIT_PASTE_AS_HTML | IDM_EDIT_PASTE_AS_RTF => {
-            app.markdown.forget_paste();
-            app.special_paste = Some(id == IDM_EDIT_PASTE_AS_HTML);
-            crate::platform::request_special_paste(ctx, id == IDM_EDIT_PASTE_AS_HTML);
+            // (the web app's clipboard answers later, and has one answer
+            // for all who ask)
+            if app.special_paste.is_none() {
+                app.special_paste = Some(id == IDM_EDIT_PASTE_AS_HTML);
+                crate::platform::request_special_paste(ctx, id == IDM_EDIT_PASTE_AS_HTML);
+            }
         }
 
         // ----- On Selection ----------------------------------------------

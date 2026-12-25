@@ -195,6 +195,17 @@ fn looking_changes_nothing() {
         let row = row.expect("the text of the box").rect;
         ui.click_at(egui::pos2(row.left() - 12.0, row.center().y));
         assert_eq!(ui.text(), "![](a.ogg)\n\n- [x] box\n");
+        // the same with a block that looks like the preview's own, once the
+        // text is Markdown
+        let mut ui = open(false, Some("other.txt"), fence);
+        let ctx = ui.h.ctx.clone();
+        ui.app().doc().select(0, 0);
+        ui.app().run_command(&ctx, crate::markdown::CMD_CONVERT);
+        ui.settle();
+        let row = ui.seen().into_iter().find(|s| s.value == "box");
+        let row = row.expect("the text of the box").rect;
+        ui.click_at(egui::pos2(row.left() - 12.0, row.center().y));
+        assert_eq!(ui.text(), fence.replace("[ ]", "[x]"));
     });
 }
 
@@ -230,13 +241,24 @@ fn only_the_selection_changes() {
         assert_eq!(ui.text(), "new <b>two</b> three");
         ui.app().doc().undo();
         assert_eq!(ui.text(), text);
-        // Paste RTF Content asked for in between: not as Markdown later
+        // Paste RTF Content before the answer: the answer is not for that
         ui.app().doc().select(0, 0);
         ui.app().run_command(&ctx, CMD_PASTE);
         let rtf = crate::resources::cmd::IDM_EDIT_PASTE_AS_RTF;
         ui.app().run_command(&ctx, rtf);
-        assert!(!crate::markdown::pasted(ui.app(), &ctx, Some("<p>x</p>")));
+        assert_eq!(ui.app().special_paste, Some(true));
         ui.settle();
+        assert_eq!(ui.text(), format!("new{text}"));
+        ui.app().doc().undo();
+        // HTML without any text takes nothing away
+        run(&mut ui, CMD_PASTE, &[(0, 0)]);
+        ui.app().doc().undo();
+        ui.app().doc().select(0, 3);
+        ui.app().run_command(&ctx, CMD_PASTE);
+        assert!(crate::markdown::pasted(ui.app(), &ctx, Some("<p> </p>")));
+        assert_eq!(ui.text(), text);
+        ui.settle();
+        ui.app().doc().set_text(text);
         // the clipboard answers late: another document is in front by then
         run(&mut ui, CMD_PASTE, &[(0, 3)]);
         ui.app().doc().undo();

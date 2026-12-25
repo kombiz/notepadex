@@ -34,7 +34,7 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) {
         return;
     }
     if id == CMD_PASTE {
-        // (the web app's clipboard answers later: one at a time)
+        // (one at a time, as in `edit_ops`)
         if app.special_paste.is_none() {
             app.markdown.pasting = Some(Target::of(app));
             app.special_paste = Some(true);
@@ -51,7 +51,12 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) {
     let text = doc.slice(from, to);
     let is_html = looks_like_html(&text);
     if is_html {
-        doc.replace_range(from, to, &from_html(&text));
+        let new = from_html(&text);
+        if new.trim().is_empty() {
+            app.notify(ctx, NOTHING);
+            return;
+        }
+        doc.replace_range(from, to, &new);
         app.tab().view.reveal_caret = true;
     }
     // (the menu had the keyboard)
@@ -75,6 +80,8 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) {
         },
     );
 }
+
+const NOTHING: &str = "There is no text in this HTML";
 
 /// Whether tab `index` shows its text, and not the pages, picture, bytes or
 /// board that it stands for.
@@ -142,6 +149,10 @@ pub fn pasted(app: &mut App, ctx: &egui::Context, html: Option<&str>) -> bool {
         app.notify(ctx, why);
     } else if let Some(html) = html {
         let text = from_html(html);
+        if text.trim().is_empty() {
+            app.notify(ctx, NOTHING);
+            return true;
+        }
         let tab = app.tab();
         let sel = tab.doc.sel;
         tab.doc
@@ -150,7 +161,12 @@ pub fn pasted(app: &mut App, ctx: &egui::Context, html: Option<&str>) -> bool {
         tab.view.focus = true;
     } else {
         app.tab().view.focus = true;
-        crate::editor::request_paste(ctx);
+        if crate::platform::IS_WEB {
+            // (a browser pastes text only when its own keys are pressed)
+            app.notify(ctx, "No formatted text on the clipboard: press Ctrl+V");
+        } else {
+            crate::editor::request_paste(ctx);
+        }
     }
     true
 }
@@ -242,8 +258,33 @@ fn looks_like_html(text: &str) -> bool {
 /// and pictures inside it. The white space around it stays.
 fn from_html(html: &str) -> String {
     let convert = || {
-        let mut import = nex_convert::html::read_file(html.as_bytes());
-        import.document.meta = Default::default();
+        let root = nex_convert::dom::from_html(html);
+        let mut document = nex_convert::html::read(&root);
+        // a title block is part of the text here, not what a file says of
+        // itself
+        let meta = std::mem::take(&mut document.meta);
+        let words = |text: String| vec![nex_convert::Inline::Text(text)];
+        let authors = (!meta.authors.is_empty()).then(|| meta.authors.join(", "));
+        let mut top: Vec<_> = (meta.title.into_iter())
+            .map(|t| nex_convert::Block::Heading {
+                level: 1,
+                id: String::new(),
+                text: words(t),
+            })
+            .collect();
+        let under = authors.into_iter().chain(meta.date);
+        top.extend(under.map(|t| nex_convert::Block::Para(words(t))));
+        document.blocks.splice(0..0, top);
+        // (a picture inside the HTML is no address to keep)
+        document.each_image(&mut |i| {
+            if i.src.starts_with("data:") {
+                i.src.clear();
+            }
+        });
+        let import = nex_convert::Import {
+            document,
+            media: Vec::new(),
+        };
         import.to_markdown(&|_| String::new())
     };
     let Some(text) = deep(convert) else {
@@ -281,13 +322,6 @@ pub struct Preview {
     cache: egui_commonmark::CommonMarkCache,
     /// The formatted text of the clipboard was asked for, as Markdown.
     pasting: Option<Target>,
-}
-
-impl Preview {
-    /// Another kind of paste was asked for since ([`CMD_PASTE`]).
-    pub fn forget_paste(&mut self) {
-        self.pasting = None;
-    }
 }
 
 /// Whether tab `index` holds Markdown: by its extension, or its language
@@ -638,10 +672,14 @@ impl Players {
 const SOUND: &str = "nex-recording";
 
 /// `text` with every line that is a recording and nothing else as a block of
-/// code, which can be drawn as a player; and those lines.
-fn with_players(text: &str) -> (String, Vec<String>) {
+/// code, which can be drawn as a player; and those lines, each with the
+/// number of its block among all that begin like it (the text can have some
+/// of its own).
+fn with_players(text: &str) -> (String, Vec<(usize, String)>) {
+    let start = format!("```{SOUND}\n");
     let mut out = String::with_capacity(text.len());
     let (mut sounds, mut fence) = (Vec::new(), None::<String>);
+    let mut alike = 0;
     for line in text.split_inclusive('\n') {
         let t = line.trim();
         // (not in code)
@@ -661,22 +699,30 @@ fn with_players(text: &str) -> (String, Vec<String>) {
                 let end = &line[line.trim_end_matches(['\r', '\n']).len()..];
                 let written = line.trim_end_matches(['\r', '\n']);
                 out.push_str(&format!("```{SOUND}\n{src}\n```{end}"));
-                sounds.push(written.to_string());
+                sounds.push((alike, written.to_string()));
+                alike += 1;
             }
-            None => out.push_str(line),
+            None => {
+                alike += usize::from(line == start);
+                out.push_str(line);
+            }
         }
     }
     (out, sounds)
 }
 
 /// The text [`with_players`] was given, whatever was ticked in it since.
-fn without_players(text: &str, sounds: &[String]) -> String {
+fn without_players(text: &str, sounds: &[(usize, String)]) -> String {
     let start = format!("```{SOUND}\n");
-    let mut sounds = sounds.iter();
+    let mut sounds = sounds.iter().peekable();
+    let mut alike = 0;
     let mut out = String::with_capacity(text.len());
     let mut lines = text.split_inclusive('\n');
     while let Some(line) = lines.next() {
-        let Some(written) = (line == start).then(|| sounds.next()).flatten() else {
+        let number = alike;
+        alike += usize::from(line == start);
+        let ours = sounds.next_if(|(n, _)| line == start && *n == number);
+        let Some((_, written)) = ours else {
             out.push_str(line);
             continue;
         };
@@ -801,6 +847,11 @@ mod tests {
             <span style=\"font-weight:700\">bold</span><span style=\"font-weight:400\"> word</span></p></b>";
         assert!(super::looks_like_html(docs));
         assert_eq!(super::from_html(docs), "## Head\n\nA **bold** word");
+        // a title block is text, not only what a file says of itself
+        let title = "<div><h1 class=\"title\">Keep me</h1><p class=\"author\">A</p></div>";
+        assert_eq!(super::from_html(title), "# Keep me\n\nA");
+        let page = "<html><head><title>Tab</title></head><body><p>x</p></body></html>";
+        assert_eq!(super::from_html(page), "x");
         // a part of a line stays one, and what is around it
         assert_eq!(super::from_html("<b>two</b>"), "**two**");
         assert_eq!(super::from_html(" <p>x</p>\n\n"), " x\n\n");
