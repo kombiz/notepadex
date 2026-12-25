@@ -35,3 +35,9 @@ RUN export PATH=/usr/local/cargo/bin:$PATH && cd /opt/seed \
  && export CFLAGS_wasm32_unknown_unknown=-I/opt/seed/crates/nex-syntax/wasm/include \
  && cargo clippy -p notepadex --target wasm32-unknown-unknown --locked \
  && cd / && rm -rf /opt/seed
+
+# The serif font that fontconfig names first: text in SVG pictures needs it.
+# (Here, so that the layers above stay cached.)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends fonts-noto-core \
+ && rm -rf /var/lib/apt/lists/*
