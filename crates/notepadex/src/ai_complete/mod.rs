@@ -794,7 +794,7 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     // the edits, as they are made
     if a.settings.enabled {
         let t = &app.tabs[di];
-        if t.doc.path.as_deref().is_some_and(related::is_secret) || t.doc.is_encrypted() {
+        if private(t) {
             a.history.pause();
         } else {
             a.history.observe(t.id, || t.name(), &t.doc);
@@ -906,6 +906,16 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
         }
         return;
     }
+    if private(&app.tabs[di]) {
+        app.ai_complete.plan.clear();
+        if forced {
+            app.notify(
+                ctx,
+                "AI completion: a file that may hold secrets is not sent",
+            );
+        }
+        return;
+    }
     while let Some(stage) = app.ai_complete.plan.pop_front() {
         let sent = match stage {
             Stage::Complete if !fits => {
@@ -932,6 +942,11 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     if forced && app.ai_complete.error.is_none() && fits {
         app.notify(ctx, "No edit to predict: nothing was changed lately");
     }
+}
+
+/// Its text goes to no model.
+fn private(t: &crate::app::Tab) -> bool {
+    t.doc.is_encrypted() || t.doc.path.as_deref().is_some_and(related::is_secret)
 }
 
 /// What became of a request.
@@ -987,9 +1002,8 @@ fn sources(app: &App, di: usize, text: String) -> related::Sources {
             && !t.split.shadow
             && !d.is_asleep()
             && !d.is_outside()
-            && !d.is_encrypted()
-            && d.len_bytes() <= related::MAX_BYTES
-            && !d.path.as_deref().is_some_and(related::is_secret);
+            && !private(t)
+            && d.len_bytes() <= related::MAX_BYTES;
         if usable && out.open.len() < 20 {
             out.open.push((t.name(), d.frozen_text()));
         }

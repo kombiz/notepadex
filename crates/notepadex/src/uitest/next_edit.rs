@@ -220,6 +220,43 @@ fn a_list_of_words_goes_first() {
     });
 }
 
+/// What stands in a file of keys goes to no model, by typing or by asking.
+#[test]
+fn a_file_of_keys_is_not_sent() {
+    isolated("next_edit::a_file_of_keys_is_not_sent", || {
+        let (url, asked) = ollama("count", "total");
+        let keys = "{\n  \"service\": \"key-of-mine\",\n  \"count\": 1\n}\n";
+        let files = [("apiKeys.json", keys), ("sum.py", &code())];
+        let mut ui = open(&url, "stand-in", false, &files);
+        ui.app().active = 0;
+        ui.app().tab().view.focus = true;
+        ui.settle();
+        retype(&mut ui, "1", "2");
+        assert!(!offered(&mut ui, 2));
+        let ctx = ui.h.ctx.clone();
+        for command in [
+            crate::ai_complete::CMD_SUGGEST,
+            crate::ai_complete::CMD_NEXT_EDIT,
+        ] {
+            ui.app().status_message = None;
+            ui.app().run_command(&ctx, command);
+            ui.frame();
+            let said = ui.app().status_message.clone().map(|m| m.0);
+            assert!(said.is_some_and(|s| s.contains("may hold secrets")));
+            assert!(!offered(&mut ui, 1));
+        }
+        assert_eq!(asked.lock().unwrap().len(), 0, "the keys were sent");
+        // the same model is asked in another file
+        ui.app().active = 1;
+        ui.app().tab().view.focus = true;
+        ui.settle();
+        retype(&mut ui, "count", "total");
+        assert!(offered(&mut ui, 20), "nothing offered");
+        let asked = asked.lock().unwrap();
+        assert!(!asked.iter().any(|v| v.to_string().contains("key-of-mine")));
+    });
+}
+
 #[test]
 fn an_edit_in_one_file_leads_to_another() {
     isolated("next_edit::an_edit_in_one_file_leads_to_another", || {
