@@ -645,7 +645,9 @@ fn ask(
             let copy = crate::sftp::document_path(&path);
             if let Some(waiting) = app.sftp.opening.get_mut(&copy) {
                 waiting.push(then);
-            } else if app.tab().doc.path.as_ref() == Some(&copy) {
+            } else if (app.tab().doc.path.as_ref())
+                .is_some_and(|p| crate::sftp::same_copy(p, &copy))
+            {
                 // open already, and in front now
                 then(app);
             }

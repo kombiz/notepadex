@@ -201,9 +201,11 @@ impl Pool {
 // ----- the editor's side -------------------------------------------------------
 
 fn tab_of(app: &App, local: &Path) -> Option<usize> {
-    app.tabs
-        .iter()
-        .position(|t| t.doc.path.as_deref() == Some(local))
+    let has = |t: &crate::app::Tab| {
+        let path = t.doc.path.as_deref();
+        path.is_some_and(|p| super::same_copy(p, local))
+    };
+    app.tabs.iter().position(has)
 }
 
 /// Fetches `remote` from `server` into its local copy; opens it when

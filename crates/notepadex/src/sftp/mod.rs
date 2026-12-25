@@ -83,6 +83,13 @@ pub fn remote_file(local: &Path) -> Option<(Server, String)> {
     nex_core::ssh::locate(local)
 }
 
+/// Whether `a` and `b` are the local copy of the same remote file: a tab of
+/// an earlier session can have the folder of the copies by another name.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn same_copy(a: &Path, b: &Path) -> bool {
+    a == b || remote_file(a).is_some_and(|f| remote_file(b) == Some(f))
+}
+
 /// `sftp://...` for the local copy of a remote file (the tab's tooltip and
 /// the title bar show it).
 pub fn url_of(local: &Path) -> Option<String> {

@@ -152,5 +152,20 @@ fn switches_for_a_file_on_a_server() {
         let gone = crate::sftp::local_path(&root, &server, "/home/me/b.txt");
         launch(&mut ui, &gone.to_string_lossy(), &["-ro"]);
         assert_eq!(ui.app().sftp.opening[&later].len(), 2);
+
+        // a tab of an earlier session has the folder's other name: it is the
+        // one that opens, with its edits
+        let kept = crate::sftp::local_path(&root, &server, "/home/me/c.txt");
+        let mut doc = nex_core::Document::from_bytes(b"one\ntwo\nthree\n");
+        doc.path = Some(kept);
+        doc.mark_dirty();
+        ui.app().push_tab(doc, String::new());
+        let id = ui.app().tab().id;
+        ui.app().new_document();
+        launch(&mut ui, &url.replace("a.txt", "c.txt"), &["-n3", "-ro"]);
+        assert_eq!(ui.app().sftp.opening.len(), 1, "nothing else is fetched");
+        let tab = ui.app().tab();
+        assert_eq!((tab.id, tab.doc.is_dirty()), (id, true));
+        assert_eq!((tab.doc.sel.caret, tab.view.read_only), (8, true));
     });
 }
