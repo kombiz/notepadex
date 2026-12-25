@@ -16,7 +16,7 @@ docker run --rm --cpus=8 --memory=16g \
     cargo +stable xwin build --release --locked -p notepadex --target x86_64-pc-windows-msvc'
 ```
 
-The files in the three folders belong to root afterwards.
+The files that the container makes in these folders can belong to root afterwards.
 
 ## Try it
 

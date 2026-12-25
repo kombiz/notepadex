@@ -21,8 +21,9 @@ What comes next: [.plan/V1.md](.plan/V1.md). What is in the way:
 Upstream's own branch is `upstream/develop`. Its news come in with a task branch
 that merges it.
 
-Always pass `-R kombiz/notepadex` to `gh`. In a clone with an `upstream` remote
-it can pick upstream instead.
+Always name the fork in `gh` commands: `-R kombiz/notepadex`, or as the argument
+where there is no `-R`, as in `gh repo view kombiz/notepadex`. In a clone with
+an `upstream` remote `gh` can pick upstream instead.
 
 ## The gate
 
