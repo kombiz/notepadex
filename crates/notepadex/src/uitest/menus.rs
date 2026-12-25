@@ -894,6 +894,39 @@ fn reload_asks_before_changes_are_lost() {
     });
 }
 
+/// A file that another program wrote again: its lines wrap where the new text
+/// does, not where the old one did.
+#[test]
+fn a_reloaded_file_wraps_anew() {
+    use crate::resources::cmd::IDM_VIEW_WRAP;
+    isolated("menus::a_reloaded_file_wraps_anew", || {
+        let path = work_dir().join("text.txt");
+        let long = "some words that go on past the edge of the window ".repeat(20);
+        std::fs::write(&path, &long).unwrap();
+        let mut ui = Ui::sized(false, std::slice::from_ref(&path), TALL);
+        let ctx = ui.h.ctx.clone();
+        ui.app().run_command(&ctx, IDM_VIEW_WRAP);
+        ui.app().settings.show_whitespace = true;
+        ui.app().settings.show_npc = true;
+        ui.settle();
+        let rows = |ui: &mut Ui| {
+            let tab = ui.app().tab();
+            tab.view.layout(&tab.doc, 4).rows()
+        };
+        assert!(rows(&mut ui) > 1, "it does not wrap");
+
+        std::fs::write(&path, "short").unwrap();
+        assert!(crate::file_watch::reload(ui.app(), 0, false));
+        ui.settle();
+        assert_eq!((ui.text().as_str(), rows(&mut ui)), ("short", 1));
+
+        std::fs::write(&path, &long).unwrap();
+        assert!(crate::file_watch::reload(ui.app(), 0, false));
+        ui.settle();
+        assert!(rows(&mut ui) > 1, "the long line is on one row");
+    });
+}
+
 /// While a question about a file is open nothing goes on behind it, and the
 /// keyboard is in it, then in the text again.
 #[test]
