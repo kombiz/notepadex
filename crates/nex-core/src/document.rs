@@ -502,6 +502,7 @@ impl Document {
     /// A document over `text` (with LFs for CRs when `cr_breaks`).
     fn with_text(text: &str, cr_breaks: bool) -> Self {
         let buffer = new_buffer(Rope::from(text), cr_breaks);
+        let lineage = next_lineage();
         Document {
             born: buffer.version(),
             buffer: Cell::new(buffer),
@@ -518,7 +519,9 @@ impl Document {
             unsaved_marks: 0,
             open_groups: 0,
             group: None,
-            revision: 0,
+            // not one that the document it takes the place of had (a file
+            // loaded again): what was made of that text is out of date
+            revision: lineage << 32,
             last_step: Default::default(),
             encryption: None,
             format: None,
@@ -533,7 +536,7 @@ impl Document {
             fold_revision: 0,
             asleep_marks: Default::default(),
             outside: None,
-            lineage: next_lineage(),
+            lineage,
         }
     }
 
@@ -871,7 +874,8 @@ impl Document {
 
     /// A number that grows with every change of the text, undo and redo
     /// included. Hosts compare it to see whether a document changed since
-    /// they last stored or sent it.
+    /// they last stored or sent it. A document loaded again goes on with
+    /// numbers that no other had.
     pub fn revision(&self) -> u64 {
         self.revision
     }
