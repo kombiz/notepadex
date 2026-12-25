@@ -28,7 +28,8 @@ that merges it.
    host that `verify-run` is set up with.
 4. Look at the pictures (see below).
 5. Get two reviews of the exact commit, by `gpt-6.3-astra` and `gemini-4-neon`.
-   Each posts its verdict on the pull request, with the full commit SHA.
+   Each posts its verdict on the pull request, with the full commit SHA. When
+   Astra is not available, Neon alone is enough: say so on the pull request.
 
 A new commit needs steps 3 to 5 again. Then merge it into `develop`.
 
