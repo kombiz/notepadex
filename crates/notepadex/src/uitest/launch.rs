@@ -78,7 +78,15 @@ fn a_second_launch_brings_its_switches() {
         launch(&mut ui, &[&first], &["-monitor"]);
         assert!(ui.app().tab().view.monitoring && ui.app().tab().view.read_only);
         ui.app().run_command(&ctx, IDM_VIEW_MONITORING);
-        // a session file that opens by its name brings other documents
+        // a session file that opens by its name brings other documents; one
+        // that is open under another name of its folder keeps its tab (on
+        // Windows that is a short name, as GitHub's folder for this test has)
+        #[cfg(unix)]
+        let second = {
+            let link = work_dir().join("link");
+            std::os::unix::fs::symlink(work_dir(), &link).unwrap();
+            link.join("second.txt")
+        };
         let xml = format!(
             r#"<NotepadPlus><Session activeView="0"><mainView activeIndex="0"><File filename="{}" /></mainView></Session></NotepadPlus>"#,
             second.display()
@@ -90,6 +98,7 @@ fn a_second_launch_brings_its_switches() {
         ui.app().tab().view.read_only = false;
         let found = launch(&mut ui, &[&session], &["-n2", "-lcpp"]);
         assert_eq!((found.0.as_str(), found.2), ("second.txt", "python"));
+        assert_eq!(ui.app().tabs.len(), 2);
         // switches of a window
         launch(
             &mut ui,

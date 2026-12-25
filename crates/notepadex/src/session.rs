@@ -92,6 +92,8 @@ pub struct Local {
     /// Documents of the last session that wait for the user's answer to
     /// the Network Path Warning: they stay in the session until then.
     waiting: Vec<TabState>,
+    /// The real names of files that a session gave another name.
+    real_names: HashMap<PathBuf, PathBuf>,
     /// The last write failed.
     failed: bool,
     /// When it is tried again.
@@ -122,6 +124,7 @@ impl Local {
             stored: None,
             changed_at: None,
             waiting: Vec::new(),
+            real_names: HashMap::new(),
             failed: false,
             retry_at: 0.0,
             text: Default::default(),
@@ -743,6 +746,13 @@ fn open_tabs(
 ) -> (usize, Vec<(usize, u64)>) {
     let bytes = session.byte_offsets;
     let planned = session.layout.is_some();
+    for (name, read) in &files.0 {
+        let name = nex_core::fs::plain(name.clone());
+        match read.real.clone().filter(|r| *r != name) {
+            Some(real) => app.session.real_names.insert(name, real),
+            None => app.session.real_names.remove(&name),
+        };
+    }
     // a tab that can show its twin's document waits for it
     let is_clone = |t: &TabState| {
         t.clone_of.is_some_and(|j| {
@@ -763,11 +773,19 @@ fn open_tabs(
         if !replace {
             if let Some(name) = &t.name {
                 let path = nex_core::fs::plain(name.into());
-                if let Some(tab) = app
-                    .tabs
-                    .iter()
-                    .find(|x| x.doc.path.as_deref() == Some(&path) && !x.split.shadow)
-                {
+                let open = |is_it: &dyn Fn(&PathBuf) -> bool| {
+                    let mut tabs = app.tabs.iter().filter(|x| !x.split.shadow);
+                    tabs.find(|x| x.doc.path.as_ref().is_some_and(is_it))
+                };
+                // or under another name; not when the session has text of its
+                // own, which would be left out
+                let real_names = &app.session.real_names;
+                let real = |p: &PathBuf| real_names.get(p).unwrap_or(p).clone();
+                let other = || match t.text {
+                    None => open(&|p| real(p) == real(&path)),
+                    Some(_) => None,
+                };
+                if let Some(tab) = open(&|p| *p == path).or_else(other) {
                     reused.push((k, tab.id));
                     continue;
                 }

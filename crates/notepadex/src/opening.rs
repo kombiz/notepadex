@@ -83,8 +83,11 @@ pub struct Asked {
 
 /// A file as it was read.
 pub struct Read {
-    /// Its real name.
+    /// Its real name; in a session the name it has there.
     pub path: PathBuf,
+    /// Its real name, when that is another one (through a link, a short name
+    /// of Windows).
+    pub real: Option<PathBuf>,
     /// Its time and size just before.
     pub stamp: Option<(SystemTime, u64)>,
     /// Its EditorConfig settings, if they were looked for.
@@ -138,13 +141,15 @@ pub fn asked(app: &App, path: &Path, why: Why) -> Asked {
 pub fn read(a: &Asked) -> Read {
     #[cfg(test)]
     tests::be_slow(&a.path);
-    let path = match a.why {
-        Why::Open => {
-            let real = nex_core::fs::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone());
-            // a file inside WSL: \\wsl.localhost\..., not \\?\UNC\wsl.localhost\...
-            nex_core::wsl::normalize(&real)
-        }
-        _ => a.path.clone(),
+    let real = || {
+        let real = nex_core::fs::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone());
+        // a file inside WSL: \\wsl.localhost\..., not \\?\UNC\wsl.localhost\...
+        nex_core::wsl::normalize(&real)
+    };
+    let (path, real) = match a.why {
+        Why::Open => (real(), None),
+        Why::Session => (a.path.clone(), Some(real()).filter(|r| *r != a.path)),
+        _ => (a.path.clone(), None),
     };
     let meta = nex_core::fs::metadata(&path).ok();
     let stamp = meta.and_then(|m| Some((m.modified?, m.len)));
@@ -155,6 +160,7 @@ pub fn read(a: &Asked) -> Read {
         && (size >= crate::huge_view::THRESHOLD || a.on_demand.contains(&path));
     let mut read = Read {
         path,
+        real,
         stamp,
         config: None,
         session: None,
@@ -223,6 +229,7 @@ fn work(queue: &Queue, send: &Sender<(usize, Read)>, ctx: &Option<egui::Context>
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&asked)));
         let read = read.unwrap_or_else(|_| Read {
             path: asked.path.clone(),
+            real: None,
             stamp: None,
             config: None,
             session: None,

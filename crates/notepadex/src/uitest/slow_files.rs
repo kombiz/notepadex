@@ -300,3 +300,49 @@ fn the_last_session_in_views() {
         assert_eq!(top.left(), main.left());
     });
 }
+
+/// A session names a file through a link: the tab it is open in stays the
+/// only one, whichever name came first and however late the file comes, and
+/// unsaved text of the session is not left out.
+#[cfg(unix)]
+#[test]
+fn a_file_with_two_names() {
+    isolated("slow_files::a_file_with_two_names", || {
+        let (fast, slow) = folders();
+        let link = fast.with_file_name("link");
+        std::os::unix::fs::symlink(&slow, &link).unwrap();
+        let load = |ui: &mut Ui, file: &std::path::Path, backup: &str| {
+            let xml = format!(
+                r#"<NotepadPlus><Session activeView="0"><mainView activeIndex="0"><File filename="{}" backupFilePath="{backup}" /></mainView></Session></NotepadPlus>"#,
+                file.display()
+            );
+            crate::session::load_npp_xml(ui.app(), &xml).unwrap();
+        };
+        let empty = |ui: &mut Ui| ui.app().opening.waiting().is_empty();
+        for n in ["a.txt", "b.txt"] {
+            std::fs::write(slow.join(n), "saved").unwrap();
+        }
+        let mut ui = Ui::sized(false, &[slow.join("a.txt")], vec2(1000.0, 700.0));
+        // it comes late
+        set_slow(Some(link.clone()));
+        load(&mut ui, &link.join("a.txt"), "");
+        assert!(!empty(&mut ui));
+        set_slow(None);
+        wait(&mut ui, "the file", empty);
+        assert_eq!(names(&mut ui), ["a.txt"]);
+
+        // the other name first
+        load(&mut ui, &link.join("b.txt"), "");
+        load(&mut ui, &slow.join("b.txt"), "");
+        assert_eq!(names(&mut ui), ["a.txt", "b.txt"]);
+
+        // with text that was not saved: a document of its own
+        let backup = fast.join("a.txt@backup");
+        std::fs::write(&backup, "not saved").unwrap();
+        load(&mut ui, &link.join("a.txt"), &backup.display().to_string());
+        assert_eq!(names(&mut ui), ["a.txt", "b.txt", "a.txt"]);
+        let texts: Vec<String> = ui.app().tabs.iter().map(|t| t.doc.text()).collect();
+        assert_eq!(texts, ["saved", "saved", "not saved"]);
+        assert!(ui.app().tabs[2].doc.is_dirty());
+    });
+}
