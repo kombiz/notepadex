@@ -231,19 +231,25 @@ fn a_file_of_keys_is_not_sent() {
         ui.app().active = 0;
         ui.app().tab().view.focus = true;
         ui.settle();
-        retype(&mut ui, "1", "2");
-        assert!(!offered(&mut ui, 2));
         let ctx = ui.h.ctx.clone();
-        for command in [
-            crate::ai_complete::CMD_SUGGEST,
-            crate::ai_complete::CMD_NEXT_EDIT,
-        ] {
-            ui.app().status_message = None;
-            ui.app().run_command(&ctx, command);
-            ui.frame();
-            let said = ui.app().status_message.clone().map(|m| m.0);
-            assert!(said.is_some_and(|s| s.contains("may hold secrets")));
-            assert!(!offered(&mut ui, 1));
+        for (old, new) in [("1", "2"), ("2", "3")] {
+            retype(&mut ui, old, new);
+            assert!(!offered(&mut ui, 2));
+            for command in [
+                crate::ai_complete::CMD_SUGGEST,
+                crate::ai_complete::CMD_NEXT_EDIT,
+            ] {
+                ui.app().status_message = None;
+                ui.app().run_command(&ctx, command);
+                ui.frame();
+                let said = ui.app().status_message.clone().map(|m| m.0);
+                assert!(said.is_some_and(|s| s.contains("may hold secrets")));
+                assert!(!offered(&mut ui, 1));
+            }
+            // again as a shared document, which has a name and no path
+            let tab = ui.app().tab();
+            tab.doc.path = None;
+            tab.untitled = "apiKeys.json".into();
         }
         assert_eq!(asked.lock().unwrap().len(), 0, "the keys were sent");
         // the same model is asked in another file

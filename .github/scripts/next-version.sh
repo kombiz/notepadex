@@ -17,7 +17,7 @@ fi
 
 # Fork: it has no tags. Its builds are newer than upstream's newest release,
 # which CI names, because it tests upgrading that same one.
-tags=${1:-$(git ls-remote --tags --refs https://github.com/iairu/notepadex 'v*' | sed 's#.*refs/tags/##')}
+tags=${1-$(git ls-remote --tags --refs https://github.com/iairu/notepadex 'v*' | sed 's#.*refs/tags/##')}
 latest=$(sed 's/^v//' <<<"$tags" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
 
 if [ -z "$latest" ]; then

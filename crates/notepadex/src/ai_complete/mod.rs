@@ -946,7 +946,8 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
 
 /// Its text goes to no model.
 fn private(t: &crate::app::Tab) -> bool {
-    t.doc.is_encrypted() || t.doc.path.as_deref().is_some_and(related::is_secret)
+    // by the tab's name: a shared document has no path
+    t.doc.is_encrypted() || related::is_secret(std::path::Path::new(&t.name()))
 }
 
 /// What became of a request.
