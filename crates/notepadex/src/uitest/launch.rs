@@ -167,5 +167,24 @@ fn switches_for_a_file_on_a_server() {
         let tab = ui.app().tab();
         assert_eq!((tab.id, tab.doc.is_dirty()), (id, true));
         assert_eq!((tab.doc.sel.caret, tab.view.read_only), (8, true));
+
+        // with a tab for each name, the one that was not sent is the one
+        // that was saved, and the one of just that name opens
+        #[cfg(unix)]
+        {
+            let real = copy.with_file_name("c.txt");
+            let mut doc = nex_core::Document::from_bytes(b"other\n");
+            doc.path = Some(real.clone());
+            ui.app().push_tab(doc, String::new());
+            let second = ui.app().tab().id;
+            let first = ui.app().tabs.iter().position(|t| t.id == id).unwrap();
+            ui.app().tabs[first].doc.mark_clean();
+            crate::sftp::conn::mark_unsent(ui.app(), &real);
+            assert!(ui.app().tab().doc.is_dirty());
+            assert!(!ui.app().tabs[first].doc.is_dirty());
+            ui.app().new_document();
+            launch(&mut ui, &url.replace("a.txt", "c.txt"), &[]);
+            assert_eq!(ui.app().tab().id, second);
+        }
     });
 }

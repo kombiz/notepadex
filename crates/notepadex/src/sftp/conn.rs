@@ -201,11 +201,19 @@ impl Pool {
 // ----- the editor's side -------------------------------------------------------
 
 fn tab_of(app: &App, local: &Path) -> Option<usize> {
-    let has = |t: &crate::app::Tab| {
+    app.tabs
+        .iter()
+        .position(|t| t.doc.path.as_deref() == Some(local))
+}
+
+/// The tab to show for `local`: one with its folder's other name when none
+/// has just this path.
+fn tab_to_show(app: &App, local: &Path) -> Option<usize> {
+    let same = |t: &crate::app::Tab| {
         let path = t.doc.path.as_deref();
         path.is_some_and(|p| super::same_copy(p, local))
     };
-    app.tabs.iter().position(has)
+    tab_of(app, local).or_else(|| app.tabs.iter().position(same))
 }
 
 /// Fetches `remote` from `server` into its local copy; opens it when
@@ -213,7 +221,7 @@ fn tab_of(app: &App, local: &Path) -> Option<usize> {
 pub fn download(app: &mut App, server: Server, remote: String, open: bool) {
     let local = super::local_path(&super::cache_root(), &server, &remote);
     if open {
-        if let Some(i) = tab_of(app, &local) {
+        if let Some(i) = tab_to_show(app, &local) {
             app.activate(i);
             return;
         }
@@ -252,7 +260,7 @@ pub fn upload(app: &mut App, server: Server, remote: String, local: PathBuf, for
     );
 }
 
-fn mark_unsent(app: &mut App, local: &Path) {
+pub(crate) fn mark_unsent(app: &mut App, local: &Path) {
     if let Some(i) = tab_of(app, local) {
         app.tabs[i].doc.mark_dirty();
         crate::huge_view::mark_unsaved(app, i);
