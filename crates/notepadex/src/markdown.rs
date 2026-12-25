@@ -9,8 +9,154 @@ use egui::Ui;
 
 pub const CMD_MARKDOWN_PREVIEW: i32 = 900_500;
 
+/// Makes Markdown of the selection, or of the whole document.
+pub const CMD_CONVERT: i32 = 900_501;
+/// Pastes formatted text (HTML) as Markdown.
+pub const CMD_PASTE: i32 = 900_502;
+
 pub fn handles(id: i32) -> bool {
-    id == CMD_MARKDOWN_PREVIEW
+    (CMD_MARKDOWN_PREVIEW..=CMD_PASTE).contains(&id)
+}
+
+/// In the editor's context menu, and in the palette under "Edit: ".
+pub const EDITS: [(&str, i32); 2] = [
+    ("Convert to Markdown", CMD_CONVERT),
+    ("Paste as Markdown", CMD_PASTE),
+];
+
+pub fn run(app: &mut App, ctx: &egui::Context, id: i32) {
+    if id == CMD_MARKDOWN_PREVIEW {
+        app.panels.toggle(crate::panels::Panel::MarkdownPreview);
+        return;
+    }
+    if app.tab().view.read_only {
+        app.notify(ctx, "The document is read-only");
+        return;
+    }
+    if id == CMD_PASTE {
+        app.markdown.pasting = true;
+        app.special_paste = Some(true);
+        crate::platform::request_special_paste(ctx, true);
+        return;
+    }
+    let doc = &mut app.tab().doc;
+    let part = !doc.sel.is_empty();
+    let (from, to) = match part {
+        true => (doc.sel.start(), doc.sel.end()),
+        false => (0, doc.len_chars()),
+    };
+    let text = doc.slice(from, to);
+    let is_html = looks_like_html(&text);
+    if is_html {
+        doc.replace_range(from, to, &from_html(&text));
+        app.tab().view.reveal_caret = true;
+    }
+    if !part {
+        // the colours, keys and live editing of a file named .md
+        let index = app.active.min(app.tabs.len() - 1);
+        if !is_markdown(app, index) {
+            if let Some(markdown) = nex_core::lang::by_zed_name("markdown") {
+                let id = app.tabs[index].id;
+                app.lsp.chosen.insert(id, markdown);
+            }
+        }
+    }
+    app.notify(
+        ctx,
+        match (is_html, part) {
+            (true, _) => "Converted from HTML to Markdown",
+            (false, false) => "This document is Markdown now",
+            (false, true) => "The selection is no HTML: as Markdown it is the same",
+        },
+    );
+}
+
+/// The clipboard's formatted text is there: as Markdown, if that was asked
+/// for ([`CMD_PASTE`]). Without any, its plain text is pasted.
+pub fn pasted(app: &mut App, ctx: &egui::Context, html: Option<String>) -> Option<String> {
+    if !std::mem::take(&mut app.markdown.pasting) {
+        return html;
+    }
+    if html.is_none() {
+        app.tab().view.focus = true;
+        crate::editor::request_paste(ctx);
+        return Some(String::new());
+    }
+    html.map(|h| from_html(&h).trim_end().to_string())
+}
+
+/// Whether `text` begins like a web page, or a part of one. (Not XML of
+/// another kind.)
+fn looks_like_html(text: &str) -> bool {
+    let head: String = text.trim_start().chars().take(200).collect();
+    let Some(tag) = head.strip_prefix('<') else {
+        return false;
+    };
+    let name: String = tag
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let page = head.to_ascii_lowercase().starts_with("<!doctype html");
+    page || [
+        "html",
+        "head",
+        "body",
+        "meta",
+        "div",
+        "p",
+        "span",
+        "a",
+        "b",
+        "i",
+        "em",
+        "strong",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "ul",
+        "ol",
+        "li",
+        "table",
+        "tr",
+        "td",
+        "blockquote",
+        "pre",
+        "code",
+        "br",
+        "hr",
+        "img",
+        "section",
+        "article",
+        "main",
+        "font",
+    ]
+    .contains(&name.to_ascii_lowercase().as_str())
+}
+
+/// HTML as Markdown, without what only a file has: a title beside the text,
+/// and pictures inside it.
+fn from_html(html: &str) -> String {
+    let convert = || {
+        let mut import = nex_convert::html::read_file(html.as_bytes());
+        import.document.meta = Default::default();
+        import.to_markdown(&|_| String::new())
+    };
+    deep(convert).unwrap_or_else(|| html.to_string())
+}
+
+/// `work` with a stack for lists and quotes that lie deep in each other.
+/// None when it failed.
+fn deep(work: impl FnOnce() -> String + Send) -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::thread::scope(|s| {
+        let deep = std::thread::Builder::new().stack_size(32 << 20);
+        deep.spawn_scoped(s, work).ok()?.join().ok()
+    });
+    #[cfg(target_arch = "wasm32")]
+    Some(work())
 }
 
 pub const TITLE: &str = "Markdown Preview";
@@ -25,6 +171,8 @@ const LINE_HEIGHT: f32 = 1.5;
 #[derive(Default)]
 pub struct Preview {
     cache: egui_commonmark::CommonMarkCache,
+    /// The formatted text of the clipboard was asked for, as Markdown.
+    pasting: bool,
 }
 
 /// Whether tab `index` holds Markdown: by its extension, or its language
@@ -106,18 +254,7 @@ fn to_html(text: &str) -> String {
         let out = nex_convert::html_out::fragment(&doc, &assets, &mut Plain);
         String::from_utf8_lossy(&out.bytes).into_owned()
     };
-    // lists and quotes can lie deep in each other
-    #[cfg(not(target_arch = "wasm32"))]
-    return std::thread::scope(|s| {
-        let deep = std::thread::Builder::new().stack_size(32 << 20);
-        let made = deep
-            .spawn_scoped(s, convert)
-            .ok()
-            .and_then(|t| t.join().ok());
-        made.unwrap_or_else(|| format!("<pre>{}</pre>", nex_convert::esc(text)))
-    });
-    #[cfg(target_arch = "wasm32")]
-    convert()
+    deep(convert).unwrap_or_else(|| format!("<pre>{}</pre>", nex_convert::esc(text)))
 }
 
 fn preview_ui(app: &mut App, ui: &mut Ui) {
@@ -515,7 +652,31 @@ mod tests {
             assert!(html.contains(part), "{part}: {html}");
         }
         // so deep that a small stack would end the program
-        assert!(!super::to_html(&"> ".repeat(3000)).is_empty());
+        let deep = format!("{}end", "> ".repeat(3000));
+        assert!(super::to_html(&deep).contains("end"));
+    }
+
+    #[test]
+    fn html_becomes_markdown() {
+        // as Google Docs puts it on the clipboard: all of it in a <b> that
+        // is not bold
+        let docs = "<meta charset='utf-8'><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1\">\
+            <h2 dir=\"ltr\"><span style=\"font-weight:400\">Head</span></h2>\
+            <p dir=\"ltr\"><span style=\"font-weight:400\">A </span>\
+            <span style=\"font-weight:700\">bold</span><span style=\"font-weight:400\"> word</span></p></b>";
+        assert!(super::looks_like_html(docs));
+        assert_eq!(
+            super::from_html(docs).trim_end(),
+            "## Head\n\nA **bold** word"
+        );
+        for other in [
+            "plain",
+            "a < b",
+            "<note><to>x</to></note>",
+            "<?xml version=\"1.0\"?><p/>",
+        ] {
+            assert!(!super::looks_like_html(other), "{other}");
+        }
     }
 
     #[test]

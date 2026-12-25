@@ -136,3 +136,31 @@ fn any_text_is_shown() {
         }
     });
 }
+
+/// Right click > Convert to Markdown: a web page's text, and plain text.
+#[test]
+fn text_is_converted() {
+    isolated("preview::text_is_converted", || {
+        let page =
+            "<h1>Title</h1><p>Some <b>strong</b> <a href=\"https://example.com/\">link</a>.</p>\
+                    <ul><li>One</li><li>Two</li></ul>";
+        let want = "# Title\n\nSome **strong** [link](https://example.com/).\n\n- One\n- Two";
+        for (text, want) in [(page, want), ("plain *text*", "plain *text*")] {
+            let mut ui = open(false, None, text);
+            let at = egui::pos2(300.0, 145.0);
+            ui.press_at(at, egui::PointerButton::Secondary);
+            ui.shot("menu");
+            let item = ui
+                .seen()
+                .into_iter()
+                .find(|s| s.label == "Convert to Markdown");
+            ui.click_at(item.expect("no menu item").rect.center());
+            assert_eq!(ui.text().trim_end(), want);
+            let index = ui.app().active;
+            assert!(crate::markdown::is_markdown(ui.app(), index), "{text}");
+            // one step back
+            ui.key(egui::Modifiers::COMMAND, egui::Key::Z);
+            assert_eq!(ui.text(), if text == page { text } else { "" });
+        }
+    });
+}

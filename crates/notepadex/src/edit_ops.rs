@@ -315,6 +315,10 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let html = app.special_paste.take() == Some(true);
+    let content = match html {
+        true => crate::markdown::pasted(app, ctx, content),
+        false => content,
+    };
     match content {
         Some(text) if !app.tab().view.read_only => {
             let doc = app.doc();
