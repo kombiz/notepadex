@@ -73,6 +73,9 @@ fn preview_ui(app: &mut App, ui: &mut Ui) {
     let text = app.tabs[index].doc.text();
     let id = egui::Id::unique(("markdown_preview", app.tabs[index].id));
     crate::md_images::install(ui.ctx());
+    // a font with a bold, which the window's has not (umlet/paint.rs)
+    crate::umlet::paint::fonts::look_up(ui.ctx());
+    let faces = crate::umlet::paint::families(ui.ctx());
     // a picture's path is relative to the document's folder
     let base = crate::md_images::base_uri(app.tabs[index].doc.path.as_deref());
     // the front matter shows as a table of properties
@@ -121,6 +124,19 @@ fn preview_ui(app: &mut App, ui: &mut Ui) {
                         .text_styles
                         .insert(egui::TextStyle::Name("markdown-line".into()), line);
                     style.spacing.item_spacing.y = 0.0;
+                    // (the window has one font for all of its texts)
+                    style.override_font_id = None;
+                    if let Some([regular, bold]) = faces {
+                        for ts in [egui::TextStyle::Body, egui::TextStyle::Heading] {
+                            if let Some(f) = style.text_styles.get_mut(&ts) {
+                                f.family = regular.clone();
+                            }
+                        }
+                        let bold = egui::FontId::new(body, bold);
+                        style
+                            .text_styles
+                            .insert(egui::TextStyle::Name("markdown-bold".into()), bold);
+                    }
                     let dark = ui.visuals().dark_mode;
                     ui.visuals_mut().widgets.active.fg_stroke.color = if dark {
                         egui::Color32::WHITE

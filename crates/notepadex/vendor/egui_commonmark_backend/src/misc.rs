@@ -246,9 +246,9 @@ impl Style {
 
         if self.code {
             text = text.code();
-        } else if self.strong || self.heading.is_some() {
+        } else if self.strong || self.heading.is_some_and(|level| level > 1) {
             // NotepadEX: the bold face of the host, its text style
-            // `markdown-bold`
+            // `markdown-bold` (the two largest headings need none)
             let bold = TextStyle::Name("markdown-bold".into());
             if let Some(font) = ui.style().text_styles.get(&bold) {
                 text = text.family(font.family.clone());
@@ -341,6 +341,7 @@ impl Link {
 
         let mut layout_job = LayoutJob::default();
         for t in text {
+            let t = crate::elements::as_link(ui, t); // NotepadEX
             t.append_to(
                 &mut layout_job,
                 ui.style(),

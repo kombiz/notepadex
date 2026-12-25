@@ -11,6 +11,13 @@ use std::sync::Arc;
 const FAMILY: &str = "nex-diagram";
 const BOLD_FAMILY: &str = "nex-diagram-bold";
 
+/// The families of that font and of its bold, once it is there.
+pub fn families(ctx: &egui::Context) -> Option<[FontFamily; 2]> {
+    let named = [FAMILY, BOLD_FAMILY].map(|f| FontFamily::Name(f.into()));
+    let there = ctx.fonts(|f| f.definitions().families.contains_key(&named[1]));
+    there.then_some(named)
+}
+
 /// The two faces of that font.
 pub type Faces = [Arc<egui::FontData>; 2];
 
@@ -113,11 +120,7 @@ pub fn draw(p: &Painter, mut at: At, layers: &[Layer]) {
     // thin lines on the grid fill one row of pixels, not half of two
     let ppp = p.ctx().pixels_per_point();
     at.origin = ((at.origin * ppp).floor() + vec2(0.5, 0.5)) / ppp;
-    let named = p.ctx().fonts(|f| {
-        f.definitions()
-            .families
-            .contains_key(&FontFamily::Name(BOLD_FAMILY.into()))
-    });
+    let named = families(p.ctx()).is_some();
     for l in layers {
         let clipped;
         let p = match &l.clip {

@@ -1269,6 +1269,18 @@ impl CommonMarkViewerInternal {
         cache: &mut CommonMarkCache,
         options: &CommonMarkOptions,
     ) {
+        // NotepadEX: web addresses are links without `<` and `>` too
+        if room(ui).is_some() && !self.text_style.code && text.contains("://") {
+            for (piece, is_address) in addresses(&text) {
+                let rich_text = self.text_style.to_richtext(ui, piece);
+                if is_address {
+                    ui.hyperlink_to(as_link(ui, rich_text), piece);
+                } else {
+                    ui.label(rich_text);
+                }
+            }
+            return;
+        }
         let rich_text = self.text_style.to_richtext(ui, &text);
         ui.label(rich_text);
     }

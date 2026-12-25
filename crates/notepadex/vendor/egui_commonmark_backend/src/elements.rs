@@ -46,6 +46,57 @@ pub fn with_room(ui: &Ui, text: RichText, size: f32, heading: bool) -> RichText 
     }
 }
 
+/// NotepadEX: `text` in the colour of links, also where the host has one
+/// colour for all text.
+pub fn as_link(ui: &Ui, text: RichText) -> RichText {
+    match room(ui) {
+        Some(_) => text.color(ui.visuals().hyperlink_color).underline(),
+        None => text,
+    }
+}
+
+/// NotepadEX: `text` in pieces, and whether each is a web address.
+pub fn addresses(text: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let mut from = 0; // of what is not in `out` yet
+    let mut look = 0;
+    while let Some(at) = text[look..].find("http").map(|i| look + i) {
+        let rest = &text[at..];
+        let scheme = ["https://", "http://"].into_iter().find(|s| rest.starts_with(s));
+        let after_word = text[..at].chars().next_back().is_some_and(char::is_alphanumeric);
+        look = at + 4;
+        let Some(scheme) = scheme.filter(|_| !after_word) else {
+            continue;
+        };
+        let end = rest
+            .find(|c: char| c.is_whitespace() || "<>\"`|\\^{}".contains(c))
+            .unwrap_or(rest.len());
+        let mut address = &rest[..end];
+        // what ends the sentence around it is not part of it
+        while let Some(last) = address.chars().next_back() {
+            let open = address.matches('(').count() < address.matches(')').count();
+            if ".,;:!?'*_".contains(last) || last == ')' && open {
+                address = &address[..address.len() - last.len_utf8()];
+            } else {
+                break;
+            }
+        }
+        if address.len() <= scheme.len() {
+            continue;
+        }
+        if from < at {
+            out.push((&text[from..at], false));
+        }
+        out.push((address, true));
+        from = at + address.len();
+        look = from;
+    }
+    if from < text.len() {
+        out.push((&text[from..], false));
+    }
+    out
+}
+
 /// NotepadEX: the size of the text.
 pub fn body_size(ui: &Ui) -> f32 {
     TextStyle::Body.resolve(ui.style()).size

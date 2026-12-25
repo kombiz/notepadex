@@ -50,19 +50,26 @@ fn open(dark: bool, name: Option<&str>, text: &str) -> Ui {
     ui
 }
 
+/// The preview, once its font is there (it is looked up once in a process).
+fn drawn(dark: bool) {
+    let mut ui = open(dark, Some("fixes.md"), TEXT);
+    for _ in 0..100 {
+        ui.frame();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ui.shot("preview");
+    // an address in the text is a link, without what is around it
+    let links = ui.seen().into_iter().filter(|s| s.role == egui::Role::Link);
+    let links: Vec<_> = links.map(|s| s.label).collect();
+    assert_eq!(links, ["https://example.com/pull/12", "the change"]);
+}
+
 #[test]
-fn lines_have_room() {
-    isolated("preview::lines_have_room", || {
-        for dark in [false, true] {
-            let mut ui = open(dark, Some("fixes.md"), TEXT);
-            for _ in 0..20 {
-                ui.frame();
-            }
-            ui.shot(if dark {
-                "preview-dark"
-            } else {
-                "preview-light"
-            });
-        }
-    });
+fn light() {
+    isolated("preview::light", || drawn(false));
+}
+
+#[test]
+fn dark() {
+    isolated("preview::dark", || drawn(true));
 }
