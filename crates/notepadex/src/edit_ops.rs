@@ -212,6 +212,7 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) -> bool {
             crate::editor::request_paste(ctx);
         }
         IDM_EDIT_PASTE_AS_HTML | IDM_EDIT_PASTE_AS_RTF => {
+            app.markdown.forget_paste();
             app.special_paste = Some(id == IDM_EDIT_PASTE_AS_HTML);
             crate::platform::request_special_paste(ctx, id == IDM_EDIT_PASTE_AS_HTML);
         }

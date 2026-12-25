@@ -214,6 +214,25 @@ fn looks_like_html(text: &str) -> bool {
         "article",
         "main",
         "font",
+        "header",
+        "footer",
+        "nav",
+        "aside",
+        "figure",
+        "details",
+        "summary",
+        "dl",
+        "dt",
+        "dd",
+        "u",
+        "s",
+        "del",
+        "ins",
+        "mark",
+        "small",
+        "sub",
+        "sup",
+        "center",
     ]
     .iter()
     .any(|name| tag[..end].eq_ignore_ascii_case(name))
@@ -262,6 +281,13 @@ pub struct Preview {
     cache: egui_commonmark::CommonMarkCache,
     /// The formatted text of the clipboard was asked for, as Markdown.
     pasting: Option<Target>,
+}
+
+impl Preview {
+    /// Another kind of paste was asked for since ([`CMD_PASTE`]).
+    pub fn forget_paste(&mut self) {
+        self.pasting = None;
+    }
 }
 
 /// Whether tab `index` holds Markdown: by its extension, or its language

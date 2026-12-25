@@ -455,7 +455,7 @@ impl Rows<'_> {
         let rows = 1 + l.chars.iter().filter(|c| c.c == '\n').count();
         let room = (rows as f32 * heading_scale(l.heading) - 0.01).ceil() as usize;
         let now = 1 + self.breaks(line, text, width, tab).0.len();
-        room.saturating_sub(now).max(1)
+        room.saturating_sub(now)
     }
 
     /// Where line `text` breaks, in chars of it, and the columns its rows

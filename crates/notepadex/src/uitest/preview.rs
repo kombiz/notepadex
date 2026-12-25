@@ -230,6 +230,13 @@ fn only_the_selection_changes() {
         assert_eq!(ui.text(), "new <b>two</b> three");
         ui.app().doc().undo();
         assert_eq!(ui.text(), text);
+        // Paste RTF Content asked for in between: not as Markdown later
+        ui.app().doc().select(0, 0);
+        ui.app().run_command(&ctx, CMD_PASTE);
+        let rtf = crate::resources::cmd::IDM_EDIT_PASTE_AS_RTF;
+        ui.app().run_command(&ctx, rtf);
+        assert!(!crate::markdown::pasted(ui.app(), &ctx, Some("<p>x</p>")));
+        ui.settle();
         // the clipboard answers late: another document is in front by then
         run(&mut ui, CMD_PASTE, &[(0, 3)]);
         ui.app().doc().undo();
