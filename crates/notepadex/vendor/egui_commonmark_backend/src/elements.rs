@@ -13,12 +13,59 @@ pub fn rule(ui: &mut Ui, end_line: bool) {
 
 #[inline]
 pub fn soft_break(ui: &mut Ui) {
-    ui.label(" ");
+    // NotepadEX: as high as the text around it
+    let size = body_size(ui);
+    ui.label(with_room(ui, RichText::new(" "), size, false));
 }
 
 #[inline]
 pub fn newline(ui: &mut Ui) {
+    // NotepadEX: ends the row, and adds nothing to its height
+    if room(ui).is_some() {
+        ui.end_row();
+        return;
+    }
     ui.label("\n");
+}
+
+/// NotepadEX: how high a line of text is, in sizes of its font, where the
+/// host asks for more room than egui gives: the size of its text style
+/// `markdown-line`.
+pub fn room(ui: &Ui) -> Option<f32> {
+    let style = TextStyle::Name("markdown-line".into());
+    ui.style().text_styles.get(&style).map(|f| f.size)
+}
+
+/// NotepadEX: `text` of `size` points with that room; headings, which are
+/// larger, get less.
+pub fn with_room(ui: &Ui, text: RichText, size: f32, heading: bool) -> RichText {
+    match room(ui) {
+        Some(_) if heading => text.line_height(Some(size * 1.25)),
+        Some(lines) => text.line_height(Some(size * lines)),
+        None => text,
+    }
+}
+
+/// NotepadEX: the size of the text.
+pub fn body_size(ui: &Ui) -> f32 {
+    TextStyle::Body.resolve(ui.style()).size
+}
+
+/// NotepadEX: `sizes` of the text of empty room between two blocks (a new
+/// line where the host asks for nothing).
+pub fn gap(ui: &mut Ui, sizes: f32) {
+    if room(ui).is_none() {
+        newline(ui);
+        return;
+    }
+    // (in a list the text before it is on the same row)
+    if ui.cursor().left() > ui.max_rect().left() + 1.0 {
+        ui.end_row();
+    }
+    let height = body_size(ui) * sizes;
+    let width = ui.available_width();
+    ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    ui.end_row();
 }
 
 pub fn bullet_point(ui: &mut Ui) {
@@ -80,6 +127,10 @@ pub fn footnote(ui: &mut Ui, text: &str) {
 }
 
 fn height_body(ui: &Ui) -> f32 {
+    // NotepadEX: that of the line beside it
+    if let Some(lines) = room(ui) {
+        return body_size(ui) * lines;
+    }
     ui.text_style_height(&TextStyle::Body)
 }
 

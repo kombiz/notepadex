@@ -181,6 +181,8 @@ pub struct Style {
 impl Style {
     pub fn to_richtext(&self, ui: &Ui, text: &str) -> RichText {
         let mut text = RichText::new(text);
+        // NotepadEX: the size of the font, for its room
+        let mut font_size = crate::elements::body_size(ui);
 
         if let Some(level) = self.heading {
             let max_height = ui
@@ -194,6 +196,8 @@ impl Style {
                 .get(&TextStyle::Body)
                 .map_or(14.0, |d| d.size);
             let diff = max_height - min_height;
+            let part = [1.0, 0.835, 0.668, 0.501, 0.334, 0.167];
+            font_size = min_height + diff * part[usize::from(level).min(5)];
 
             match level {
                 0 => {
@@ -242,9 +246,16 @@ impl Style {
 
         if self.code {
             text = text.code();
+        } else if self.strong || self.heading.is_some() {
+            // NotepadEX: the bold face of the host, its text style
+            // `markdown-bold`
+            let bold = TextStyle::Name("markdown-bold".into());
+            if let Some(font) = ui.style().text_styles.get(&bold) {
+                text = text.family(font.family.clone());
+            }
         }
 
-        text
+        crate::elements::with_room(ui, text, font_size, self.heading.is_some())
     }
 }
 

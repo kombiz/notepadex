@@ -55,7 +55,7 @@ impl Newline {
 
     pub fn try_insert_start(&self, ui: &mut Ui) {
         if self.can_insert_start() {
-            newline(ui);
+            gap(ui, 0.6); // NotepadEX: was a new line
         }
     }
 
@@ -223,7 +223,11 @@ impl CommonMarkViewerInternal {
 
         let re = ui.allocate_ui_with_layout(egui::vec2(max_width, 0.0), layout, |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let height = ui.text_style_height(&TextStyle::Body);
+            // NotepadEX: the rows are as high as their text, with room
+            let height = match room(ui) {
+                Some(_) => 0.0,
+                None => ui.text_style_height(&TextStyle::Body),
+            };
             ui.set_row_height(height);
 
             // Do a full render
@@ -1354,7 +1358,8 @@ impl CommonMarkViewerInternal {
 
                 // Headings should always insert a newline even if it is at the start.
                 // Whether this is okay in all scenarios is a different question.
-                newline(ui);
+                // NotepadEX: was a new line; closer to what follows it
+                gap(ui, if self.line.should_not_start_newline_forced { 0.2 } else { 1.3 });
                 self.text_style.heading = Some(match level {
                     HeadingLevel::H1 => 0,
                     HeadingLevel::H2 => 1,
@@ -1392,13 +1397,13 @@ impl CommonMarkViewerInternal {
                 // nothing and the block would be laid out after the item's text,
                 // leaving it only the width remaining on that line.
                 if !self.line.should_not_start_newline_forced {
-                    newline(ui);
+                    gap(ui, 0.6); // NotepadEX: was a new line
                 }
             }
 
             pulldown_cmark::Tag::List(point) => {
                 if !self.list.is_inside_a_list() && self.line.can_insert_start() {
-                    newline(ui);
+                    gap(ui, 0.6); // NotepadEX: was a new line
                 }
 
                 if let Some(number) = point {

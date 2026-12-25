@@ -15,6 +15,9 @@ pub fn handles(id: i32) -> bool {
 
 pub const TITLE: &str = "Markdown Preview";
 
+/// How high a line of the preview is, in sizes of its font.
+const LINE_HEIGHT: f32 = 1.5;
+
 #[derive(Default)]
 pub struct Preview {
     cache: egui_commonmark::CommonMarkCache,
@@ -90,7 +93,7 @@ fn preview_ui(app: &mut App, ui: &mut Ui) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(8, 6))
+                .inner_margin(egui::Margin::symmetric(20, 14))
                 .show(ui, |ui| {
                     // headings larger than the text, and strong text
                     // stronger than the rest (the window's styles have
@@ -111,6 +114,13 @@ fn preview_ui(app: &mut App, ui: &mut Ui) {
                             f.size = size;
                         }
                     }
+                    // the room between lines and blocks
+                    // (vendor/egui_commonmark: NOTEPADEX.md)
+                    let line = egui::FontId::proportional(LINE_HEIGHT);
+                    style
+                        .text_styles
+                        .insert(egui::TextStyle::Name("markdown-line".into()), line);
+                    style.spacing.item_spacing.y = 0.0;
                     let dark = ui.visuals().dark_mode;
                     ui.visuals_mut().widgets.active.fg_stroke.color = if dark {
                         egui::Color32::WHITE

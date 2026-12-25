@@ -515,6 +515,10 @@ impl List {
         // To ensure that newlines are only inserted within the list and not before it
         if self.has_list_begun {
             newline(ui);
+            // NotepadEX: room between the items
+            if room(ui).is_some() {
+                gap(ui, 0.3);
+            }
         } else {
             self.has_list_begun = true;
         }
