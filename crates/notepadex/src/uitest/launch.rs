@@ -47,8 +47,9 @@ fn a_second_launch_brings_its_switches() {
         };
         let is =
             |name: &str, caret, language, read_only| (name.to_string(), caret, language, read_only);
-        let found = launch(&mut ui, &[&second], &["-n2", "-c3", "-lpython", "-ro"]);
-        assert_eq!(found, is("second.txt", 6, "python", true));
+        // (no language that has a server, which may be offered)
+        let found = launch(&mut ui, &[&second], &["-n2", "-c3", "-lini", "-ro"]);
+        assert_eq!(found, is("second.txt", 6, "ini", true));
         // a file that is open, and nothing left of the launch before
         assert_eq!(
             launch(&mut ui, &[&first], &["-n3"]),
@@ -93,7 +94,7 @@ fn a_second_launch_brings_its_switches() {
         page.set_text("IDC_EDIT_SESSIONFILEEXT", "session");
         ui.app().tab().view.read_only = false;
         let found = launch(&mut ui, &[&session], &["-n2", "-lcpp"]);
-        assert_eq!((found.0.as_str(), found.2), ("second.txt", "python"));
+        assert_eq!((found.0.as_str(), found.2), ("second.txt", "ini"));
         // switches of a window
         launch(
             &mut ui,

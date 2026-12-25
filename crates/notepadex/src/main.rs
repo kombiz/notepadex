@@ -11,11 +11,14 @@ mod a11y_web;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod agent;
 mod ai_complete;
+mod apart;
 mod api_list;
 mod app;
 mod appimage;
 mod autocomplete;
 mod autoscroll;
+#[cfg(not(target_arch = "wasm32"))]
+mod backup;
 // Measures the program (bench/run.py): the desktop app.
 #[cfg(not(target_arch = "wasm32"))]
 mod bench;
@@ -29,6 +32,7 @@ mod bundled_plugins;
 mod canvas;
 mod chrome;
 mod clipper;
+mod closed_unsaved;
 mod cloud;
 mod cmdline;
 mod collab;
@@ -40,6 +44,8 @@ mod context_menu;
 mod convert_ui;
 mod crash;
 mod csv_view;
+#[cfg(test)]
+mod damaged;
 mod data_view;
 mod database;
 mod debugger;
@@ -50,6 +56,7 @@ mod dialog_ops;
 mod dialogs;
 #[cfg(not(target_arch = "wasm32"))]
 mod dictation;
+mod doc_sources;
 mod dock;
 mod edit_ops;
 mod editing_prefs;
@@ -62,6 +69,8 @@ mod explorer;
 mod ext_host;
 #[cfg_attr(target_arch = "wasm32", path = "ext_labels_web.rs")]
 mod ext_labels;
+#[cfg(not(target_arch = "wasm32"))]
+mod ext_permissions;
 mod ext_tools;
 mod extensions;
 mod field_keys;
@@ -73,6 +82,11 @@ mod file_search;
 mod file_watch;
 mod find;
 // its options by name are for scripts, which the web app has not
+#[cfg(not(target_arch = "wasm32"))]
+mod connections;
+#[cfg(not(target_arch = "wasm32"))]
+mod disk_watch;
+mod fence;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod find_macro;
 mod find_ops;
@@ -93,10 +107,15 @@ mod freeze;
 mod front_matter;
 mod function_list;
 mod git;
+mod good_copies;
 mod grammar;
+#[cfg(not(target_arch = "wasm32"))]
+mod graphics;
 mod hash;
 mod helix;
 mod help;
+#[cfg(not(target_arch = "wasm32"))]
+mod helpers;
 mod hex_view;
 mod hierarchy;
 mod http_client;
@@ -110,16 +129,20 @@ mod integrations;
 mod kanban;
 mod keymap;
 mod lang_prefs;
+mod leaks;
 mod links;
 mod live_blocks;
 mod live_images;
 mod live_markdown;
 mod log_viewer;
+mod lossy_save;
 mod lsp;
 mod lsp_features;
 mod lsp_ui;
 mod macros;
 mod markdown;
+#[cfg(not(target_arch = "wasm32"))]
+mod master_password;
 mod mcp;
 mod md_bar;
 mod md_format;
@@ -129,6 +152,8 @@ mod md_mermaid;
 mod md_table;
 mod menu_state;
 mod merge;
+#[cfg(not(target_arch = "wasm32"))]
+mod mermaid_apart;
 mod minimap;
 mod monitor;
 mod motion;
@@ -149,14 +174,18 @@ mod notes;
 mod notes_graph;
 mod npp;
 mod ocr;
+#[cfg(not(target_arch = "wasm32"))]
+mod offline;
 mod opening;
 mod os_window;
 #[cfg(not(target_arch = "wasm32"))]
 mod outside;
+mod overwrite;
 mod pace;
 mod palette;
 mod palette_live;
 mod panels;
+mod passwords;
 mod pdf_view;
 mod platform;
 mod plugins_admin;
@@ -167,7 +196,9 @@ mod print_pdf;
 mod print_ui;
 #[cfg(windows)]
 mod print_win;
+mod profiler;
 mod profiles;
+mod publish;
 #[cfg(not(target_arch = "wasm32"))]
 mod python_env;
 mod redraw;
@@ -177,10 +208,15 @@ mod repaint;
 mod repl;
 mod replace_files;
 mod resources;
+mod restricted;
+#[cfg(not(target_arch = "wasm32"))]
+mod safe_start;
 mod saving;
 mod script_fonts;
 mod scripts;
 mod scroll_menu;
+#[cfg(not(target_arch = "wasm32"))]
+mod search_index;
 mod search_ops;
 mod semantic;
 mod session;
@@ -194,6 +230,8 @@ mod shown_as;
 #[cfg(not(target_arch = "wasm32"))]
 mod sleep;
 mod spell;
+#[cfg(not(target_arch = "wasm32"))]
+mod ssh_trust;
 mod startup;
 mod sticky;
 mod structural;
@@ -217,12 +255,17 @@ mod toolbar;
 #[cfg(not(target_arch = "wasm32"))]
 mod toolchains;
 mod tray;
+mod trust;
 mod typing;
 mod udl;
 #[cfg(test)]
 mod uitest;
 mod umlet;
+#[cfg_attr(target_arch = "wasm32", path = "undo_log/web.rs")]
+mod undo_log;
 mod update;
+#[cfg(not(target_arch = "wasm32"))]
+mod vault;
 mod view_ops;
 mod views;
 mod vim;
@@ -237,11 +280,19 @@ mod zed_theme;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // the process that reads pictures and PDFs: shut in before anything else
+    if let Some(code) = apart::run_if_asked() {
+        std::process::exit(code);
+    }
     #[cfg(target_os = "linux")]
     appimage::start();
     // a Notepad++ plugin in a process of its own
     #[cfg(windows)]
     npp::apart::run_if_asked();
+    // the process that lays out Mermaid diagrams
+    if let Some(code) = mermaid_apart::run_if_asked() {
+        std::process::exit(code);
+    }
     // `--mcp-stdio`: the MCP server for Claude Desktop and other clients
     // that talk over standard input and output (see mcp/bridge.rs)
     if std::env::args_os()
@@ -267,10 +318,13 @@ fn main() -> eframe::Result {
         std::process::exit(code);
     }
     startup::begin();
+    // on Windows this program also starts the limited ones (File > Program
+    // Access)
+    nex_fence::run_if_asked();
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     // a window opened for a tab dragged out of another one
     let window = multiwindow::Launch::take_from(&mut args.clone());
-    let launch = platform::Launch::parse(args);
+    let mut launch = platform::Launch::parse(args);
     // -settingsDir="dir": every settings file of this run lives there
     if let Some(dir) = &launch.cmdline.settings_dir {
         // (.NET plugins cannot read a \\?\C:\x)
@@ -279,6 +333,7 @@ fn main() -> eframe::Result {
         std::env::set_var("NOTEPADEX_CONFIG_DIR", dir);
     }
     crash::install();
+    vault::install();
     // NotepadEX runs once: a second launch hands its files to the first,
     // which adds them to its session.
     if launch.hand_over() {
@@ -286,8 +341,16 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     startup::mark("no running NotepadEX to hand over to");
+    // a backup to restore (Settings > Restore a Backup...): before anything
+    // reads what it replaces
+    backup::restore::at_start();
+    // the last start failed: how to start this time
+    if safe_start::begin(&mut launch) {
+        return Ok(());
+    }
     // which settings profile: before anything reads a settings file
     profiles::startup(launch.cmdline.profile.as_deref());
+    fence::start();
     #[cfg(windows)]
     shell_menu::ensure_registered();
     // The Notepad++ resources (menus, dialogs, strings) are parsed while
@@ -297,6 +360,14 @@ fn main() -> eframe::Result {
     });
 
     let stored = config::read();
+    // a driver's OpenGL may be what ended the last start
+    let wanted_graphics = (launch.cmdline.graphics.clone())
+        .or_else(|| safe_start::on().then(|| "directx".to_owned()));
+    // before anything reads what it protects
+    if !master_password::at_start(&mut launch, &stored, wanted_graphics.as_deref()) {
+        safe_start::over();
+        return Ok(());
+    }
     // Preferences > MISC. > Disable all animations
     motion::startup(&stored);
     let mut viewport = egui::ViewportBuilder::default()
@@ -337,11 +408,11 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     startup::mark("window icon");
-    let result = eframe::run_native(
-        "NotepadEX",
+    let result = graphics::run(
         options,
+        wanted_graphics.as_deref(),
         Box::new(move |cc| {
-            startup::mark("window and GL context created");
+            startup::mark("window and graphics created");
             let mut app = app::App::new(cc, launch);
             if let Some(tab) = window
                 .tab_file
@@ -357,6 +428,9 @@ fn main() -> eframe::Result {
             Ok(app)
         }),
     );
+    if result.is_ok() {
+        safe_start::over();
+    }
     // `--wait --merge`: git asks whether the merge was completed
     let code = merge::exit_code();
     if result.is_ok() && code != 0 {
@@ -401,13 +475,14 @@ fn main() {
     if let Some(lang) = web_sys::window().and_then(|w| w.navigator().language()) {
         nex_core::set_system_locale(&lang);
     }
-    profiles::startup(None);
     wasm_bindgen_futures::spawn_local(async {
         let canvas = web_sys::window()
             .and_then(|w| w.document())
             .and_then(|d| d.get_element_by_id("notepadex"))
             .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
             .expect("the page has no <canvas id=\"notepadex\">");
+        platform::web_settings::load().await;
+        profiles::startup(None);
         // the documents of the last visit
         platform::web_store::load().await;
         platform::web_extensions::load().await;

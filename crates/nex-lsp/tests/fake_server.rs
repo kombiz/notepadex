@@ -19,13 +19,16 @@ fn manager() -> LspManager {
 }
 
 fn next(m: &LspManager, want: impl Fn(&Event) -> bool) -> Event {
+    let mut others = Vec::new();
     loop {
-        let e = m
-            .wait(Duration::from_secs(10))
-            .expect("the server answers within 10 s");
+        let e = m.wait(Duration::from_secs(10)).unwrap_or_else(|| {
+            let running = nex_helpers::usage();
+            panic!("no answer in 10 s, only {others:?}; running: {running:?}")
+        });
         if want(&e) {
             return e;
         }
+        others.push(e);
     }
 }
 
@@ -687,10 +690,12 @@ fn remote_folder_runs_on_the_server() {
 
 /// A manager whose Tcl server is the fake one started with `mode`, with a
 /// document open in it.
+/// The server is called `name` too: the tests run at the same time, and the
+/// list of helpers has those of all of them.
 fn misbehaving(name: &str, mode: &str) -> (LspManager, std::path::PathBuf) {
     let exe = env!("CARGO_BIN_EXE_nex-fake-lsp").replace('\\', "\\\\");
     let config = Config::parse(&format!(
-        r#"{{"servers": {{"fake": {{"command": "{exe}", "args": ["{mode}"], "languages": ["tcl"]}}}}}}"#
+        r#"{{"servers": {{"{name}": {{"command": "{exe}", "args": ["{mode}"], "languages": ["tcl"]}}}}}}"#
     ))
     .unwrap();
     let m = LspManager::new(config, || {});
@@ -787,6 +792,59 @@ fn a_crashed_server_starts_again_but_not_for_ever() {
     );
     // restarting by hand gives it another chance
     m.send(Command::Restart { doc: 1 });
+    running(&m);
+    m.send(Command::Close { doc: 1 });
+    drop(m);
+    remove_dir(&dir);
+}
+
+#[test]
+fn a_greedy_server_starts_again_once() {
+    nex_helpers::set_limit(nex_helpers::Limit::Bytes(200 << 20));
+    let (mut m, dir) = misbehaving("greedy", "--greedy");
+    let hover = |m: &mut LspManager| {
+        running(m);
+        let request = m.request_id();
+        let pos = Position::default();
+        m.send(Command::Hover {
+            doc: 1,
+            request,
+            pos,
+        });
+    };
+    hover(&mut m);
+    hover(&mut m);
+    let e = next(&m, |e| {
+        matches!(
+            e,
+            Event::Status {
+                state: ServerState::Failed { .. },
+                ..
+            }
+        )
+    });
+    assert!(format!("{e:?}").contains("the limit is 200 MB"), "{e:?}");
+    // opened again, its file does not bring it back, but the user does
+    let path = dir.join("a.tcl");
+    m.send(Command::Open {
+        doc: 1,
+        path: path.clone(),
+        language: nex_core::lang::detect(&path),
+        text: "ok\n".into(),
+    });
+    let e = next(&m, |e| matches!(e, Event::Status { .. }));
+    assert!(format!("{e:?}").contains("Failed"), "{e:?}");
+    m.send(Command::Restart { doc: 1 });
+    running(&m);
+    // stopped and restarted by the user
+    let id = || {
+        nex_helpers::usage()
+            .iter()
+            .filter(|u| u.name == "greedy")
+            .max_by_key(|u| u.id)
+            .map(|u| u.id)
+    };
+    nex_helpers::stop(id().expect("it is listed"), true);
     running(&m);
     m.send(Command::Close { doc: 1 });
     drop(m);

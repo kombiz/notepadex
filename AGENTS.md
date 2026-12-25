@@ -31,9 +31,9 @@ an `upstream` remote `gh` can pick upstream instead.
 2. Push the branch and open a draft pull request here, into `develop`.
 3. Run the sandbox: `.devcontainer/verify-branch <branch>` from a checkout of
    `develop`. It merges the branch into the newest `develop` in a throwaway
-   worktree and runs `verify.sh` there, in E2B. Exit 0 is a pass. When E2B is
-   not available, `.devcontainer/verify-branch <branch> docker` uses the Docker
-   host that `verify-run` is set up with.
+   worktree and runs `verify.sh` there, on the Docker host that `verify-run` is
+   set up with. Exit 0 is a pass. `.devcontainer/verify-branch <branch> e2b`
+   uses E2B instead.
 4. Look at the pictures (see below).
 5. Get two reviews of the exact commit, by `gpt-6.3-astra` and `gemini-4-neon`.
    Each posts its verdict on the pull request, with the full commit SHA. When

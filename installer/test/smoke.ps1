@@ -197,6 +197,8 @@ Copy-Item "$dir\notepadex.exe" "$updates\notepadex-helper.exe"
 $ready = @{ ready = @{
     version = '99.0.0'; kind = 'Msi'; file = $package; exe = "$dir\notepadex.exe"; automatic = $true
     sha256 = (Get-FileHash $Msi -Algorithm SHA256).Hash.ToLower()
+    # NotepadEX checks the signature when it downloads the package
+    signed = $true
 } }
 [IO.File]::WriteAllText("$updates\state.json", ($ready | ConvertTo-Json))
 # Its standard input ends when the NotepadEX that started it has ended.
@@ -340,6 +342,17 @@ if ($win11) {
 }
 Assert ((Get-MenuCert).Count -eq 0) 'the NotepadEX certificate is gone from Trusted People'
 Remove-Item 'HKCU:\Software\Classes\.md', 'HKCU:\Software\Classes\.txt' -Recurse -ErrorAction SilentlyContinue
+
+Write-Host '== back to the older version =='
+Invoke-Msi @('/i', "`"$Msi`"") 'install-before-back.log'
+$refused = $false
+try { Invoke-Msi @('/i', "`"$Older`"") 'older-refused.log' } catch { $refused = $true }
+Assert ($refused -and (Get-Installed)[0].DisplayVersion -ne $olderVersion) 'an older package does not replace a newer version by itself'
+# As NotepadEX does it after an update that did not start (update/install.rs).
+Invoke-Msi @('/i', "`"$Older`"", 'NEX_GO_BACK=1', 'REINSTALLMODE=amus') 'back.log'
+Assert ((Get-Installed).Count -eq 1 -and (Get-Installed)[0].DisplayVersion -eq $olderVersion) "back at $olderVersion"
+Assert (Test-Path (Join-Path $dir 'notepadex.exe')) 'the program is there after going back'
+Invoke-Msi @('/x', "`"$Older`"") 'remove-older.log'
 
 Write-Host '== without the commands, and with them from the command line =='
 # Waits for the background registration each time, as it uses the installed files.

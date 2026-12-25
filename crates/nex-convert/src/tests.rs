@@ -27,6 +27,7 @@ fn exported(md: &str, format: Format) -> Output {
         images: &images,
         diagram: &|_| Ok(SVG.to_string()),
         svg_to_png: &|_, _| Ok(PNG.to_vec()),
+        to_png: &|_| Ok(PNG.to_vec()),
         fallback_title: "notes",
         now: "2026-01-01T00:00:00Z",
     };
@@ -261,4 +262,35 @@ fn damaged_files_do_not_crash() {
             let _ = import(&b, f).map(|i| i.to_markdown(&|n| n.into()));
         }
     }
+}
+
+/// Found by the damaged files (crates/nex-damaged): each table in another
+/// doubled the time.
+#[test]
+fn tables_in_tables_of_a_formula() {
+    let deep = 60;
+    let html = format!(
+        "<math>{}<mi>x</mi>{}</math>",
+        "<mtable><mtr><mtd>".repeat(deep),
+        "</mtd></mtr></mtable>".repeat(deep)
+    );
+    import(html.as_bytes(), Format::Html).unwrap();
+}
+
+#[test]
+fn notes_keep_their_links() {
+    let md = "[[A b#C|text]] ![[p.png|20]]\n\n| x |\n| - |\n| [[T\\|t]] |\n\n> [!tip] One\n> two\n> three\n";
+    let doc = crate::markdown::read_notes(md);
+    let shown = format!("{:?}", doc.blocks);
+    for has in [
+        "nex-wiki:A%20b%23C\"",
+        "nex-wiki:p%2Epng",
+        "nex-wiki:T\"",
+        "Text(\"[!tip] One\"), Break, Text(\"two three\")",
+    ] {
+        assert!(shown.contains(has), "{has}: {shown}");
+    }
+    let plain = format!("{:?}", crate::markdown::read(md).blocks);
+    assert!(plain.contains("Text(\"text \")"), "{plain}");
+    assert!(plain.contains("[!tip] One two three"), "{plain}");
 }
