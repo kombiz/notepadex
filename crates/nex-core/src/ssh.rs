@@ -363,12 +363,18 @@ pub fn locate(local: &Path) -> Option<(Server, String)> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
-    // (plugins may name it `\\?\C:\x`, also when it is not there)
-    let local = &crate::fs::plain(local.to_path_buf());
-    let root = cache_root();
-    remote_of(&root, local).or_else(|| {
-        let canonical = crate::fs::canonicalize(&root).ok()?;
-        remote_of(&canonical, local)
+    located(&cache_root(), local)
+}
+
+/// [`locate`] for copies under `root`.
+fn located(root: &Path, local: &Path) -> Option<(Server, String)> {
+    remote_of(root, local).or_else(|| {
+        // either may be written `\\?\C:\x`, and neither has to be there
+        let local = crate::fs::plain(local.to_path_buf());
+        remote_of(&crate::fs::plain(root.to_path_buf()), &local).or_else(|| {
+            let canonical = crate::fs::canonicalize(root).ok()?;
+            remote_of(&canonical, &local)
+        })
     })
 }
 
@@ -945,6 +951,11 @@ mod tests {
         assert_eq!(locate(&local), known);
         let long = format!(r"\\?\{}", local.display());
         assert_eq!(locate(Path::new(&long)), known);
+        // the folder of the copies written like that, and not there either
+        let root = Path::new(r"\\?\C:\not there");
+        let (s, path) = known.unwrap();
+        let local = local_path(root, &s, &path);
+        assert_eq!(located(root, &local), Some((s, path)));
     }
 
     #[test]

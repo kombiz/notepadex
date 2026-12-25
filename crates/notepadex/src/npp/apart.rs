@@ -14,6 +14,7 @@ use super::wire::{self, Picture, Reader, Writer};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SetErrorMode, SetUnhandledExceptionFilter, EXCEPTION_POINTERS, SEM_FAILCRITICALERRORS,
@@ -66,8 +67,9 @@ struct Plugin {
     loaded: Option<Loaded>,
     /// The windows it was given.
     npp: HWND,
-    /// By view: the two editors, then those it made.
-    sci: Vec<HWND>,
+    /// The two editors, then those it made, each with its view. (Not in the
+    /// windows' user data: plugins keep something of their own there.)
+    sci: Vec<(HWND, usize)>,
     texts: HashMap<usize, Text>,
     pictures: HashMap<usize, Picture>,
     /// Its panels as it registered them.
@@ -88,10 +90,12 @@ thread_local! {
     static IDLE: Cell<bool> = const { Cell::new(false) };
     /// NotepadEX knows that the plugin took over the window.
     static TOLD: Cell<bool> = const { Cell::new(false) };
-    /// The plugin made a Scintilla window of its own: only NotepadEX can
-    /// draw it (`own.rs`).
-    static OWN_TEXT: Cell<bool> = const { Cell::new(false) };
 }
+
+/// The plugin shows a Scintilla window of its own, which only NotepadEX can
+/// draw (`own.rs`), or made one that has no view here. (Its windows can be
+/// on another thread.)
+static OWN_TEXT: AtomicBool = AtomicBool::new(false);
 
 static THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -155,7 +159,7 @@ fn run(ask_at: HWND, main: HWND, dll: PathBuf) -> ! {
     plugin(|p| {
         p.dll = dll;
         p.npp = npp;
-        p.sci = sci.to_vec();
+        p.sci = vec![(sci[0], 0), (sci[1], 1)];
     });
     win::hook_dialog_keys();
     let control = message_window("NotepadEXPlugin", Some(control_proc));
@@ -239,12 +243,12 @@ fn done(kind: usize, id: usize, bytes: &[u8]) {
 /// window of its own in it, or made a Scintilla window: the windows here
 /// only stand in for the real ones, so none of that does anything.
 fn takes_over() -> bool {
-    if OWN_TEXT.with(|o| o.get()) {
+    if OWN_TEXT.load(Relaxed) {
         return true;
     }
     let (npp, known) = plugin(|p| {
         let docked = p.docked.iter().map(|d| d.client);
-        let known: Vec<HWND> = p.sci.iter().copied().chain(docked).collect();
+        let known: Vec<HWND> = p.sci.iter().map(|s| s.0).chain(docked).collect();
         (p.npp, known)
     });
     // SAFETY: windows of this thread.
@@ -270,8 +274,8 @@ fn execute(kind: usize, r: &mut Reader) -> Option<Vec<u8>> {
             let (data, dll) = plugin(|p| {
                 let data = NppData {
                     npp: p.npp,
-                    sci_main: p.sci[0],
-                    sci_second: p.sci[1],
+                    sci_main: p.sci[0].0,
+                    sci_second: p.sci[1].0,
                 };
                 (data, p.dll.clone())
             });
@@ -319,7 +323,7 @@ fn execute(kind: usize, r: &mut Reader) -> Option<Vec<u8>> {
             let message = wide(&String::from_utf8_lossy(&text[..text.len() - 1]));
             n.nmhdr.hwnd_from = plugin(|p| match from {
                 0 => p.npp,
-                v => p.sci[(v as usize - 1).min(1)],
+                v => p.sci[(v as usize - 1).min(1)].0,
             });
             n.text = if has_text {
                 text.as_ptr()
@@ -401,6 +405,20 @@ unsafe extern "system" fn npp_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     }
 }
 
+/// Whether the window is to be shown.
+unsafe fn shows(msg: u32, w: WPARAM, l: LPARAM) -> bool {
+    match msg {
+        WM_SHOWWINDOW => w != 0,
+        WM_WINDOWPOSCHANGING => (l as *const WINDOWPOS)
+            .as_ref()
+            .is_some_and(|p| p.flags & SWP_SHOWWINDOW != 0),
+        WM_STYLECHANGING if w as i32 == GWL_STYLE => (l as *const STYLESTRUCT)
+            .as_ref()
+            .is_some_and(|s| s.styleNew & WS_VISIBLE != 0),
+        _ => false,
+    }
+}
+
 /// These windows only stand in for the real ones.
 unsafe fn stay_hidden(msg: u32, w: WPARAM, l: LPARAM) {
     if msg == WM_WINDOWPOSCHANGING {
@@ -464,8 +482,7 @@ unsafe fn nppm(msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 h => h,
             };
             let h = win::window(win::SCI_CLASS, WS_CHILD | WS_CLIPSIBLINGS, parent, view);
-            plugin(|p| p.sci.push(h));
-            OWN_TEXT.with(|o| o.set(true));
+            plugin(|p| p.sci.push((h, view)));
             h as isize
         }
         NPPM_GETOPENFILENAMES_DEPRECATED
@@ -582,20 +599,31 @@ unsafe fn dock(d: &DockData) -> LRESULT {
 
 /// The window procedure of a Scintilla window.
 unsafe extern "system" fn sci_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let view = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as usize;
+    let view = plugin(|p| p.sci.iter().find(|s| s.0 == hwnd).map(|s| s.1));
+    if view.is_none_or(|v| v > 1) && shows(msg, w, l) {
+        OWN_TEXT.store(true, Relaxed);
+    }
     match msg {
         SCI_GETDIRECTFUNCTION => direct as *const () as isize,
         SCI_GETDIRECTSTATUSFUNCTION => direct_status as *const () as isize,
         SCI_GETDIRECTPOINTER => hwnd as isize,
-        // a window the plugin made with `CreateWindowEx`: it has no view,
-        // least of all one of the user's
-        2000..=4999 if !plugin(|p| p.sci.contains(&hwnd)) => {
-            OWN_TEXT.with(|o| o.set(true));
-            0
+        2000..=4999 => match view {
+            Some(view) => sci(view, msg, w, l),
+            // a window the plugin made with `CreateWindowEx`: it has no
+            // view, least of all one of the user's
+            None => {
+                OWN_TEXT.store(true, Relaxed);
+                0
+            }
+        },
+        // Windows gives the handle to another window later
+        WM_NCDESTROY if view.is_some_and(|v| v > 1) => {
+            plugin(|p| p.sci.retain(|s| s.0 != hwnd));
+            DefWindowProcW(hwnd, msg, w, l)
         }
-        2000..=4999 => sci(view, msg, w, l),
-        WM_SETFOCUS => {
-            sci(view, SCI_GRABFOCUS, 0, 0);
+        // (the two editors: another one is no place to type)
+        WM_SETFOCUS if view.is_some_and(|v| v < 2) => {
+            sci(view.unwrap_or(0), SCI_GRABFOCUS, 0, 0);
             SetForegroundWindow(MAIN.with(|m| m.get()));
             0
         }
