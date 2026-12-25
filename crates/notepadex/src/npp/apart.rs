@@ -88,6 +88,9 @@ thread_local! {
     static IDLE: Cell<bool> = const { Cell::new(false) };
     /// NotepadEX knows that the plugin took over the window.
     static TOLD: Cell<bool> = const { Cell::new(false) };
+    /// The plugin made a Scintilla window of its own: only NotepadEX can
+    /// draw it (`own.rs`).
+    static OWN_TEXT: Cell<bool> = const { Cell::new(false) };
 }
 
 static THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -144,7 +147,9 @@ fn run(ask_at: HWND, main: HWND, dll: PathBuf) -> ! {
         });
     }
     win::register_class("NotepadEXPluginMain", 0, npp_proc);
-    win::register_class(win::SCI_CLASS, 0, sci_proc);
+    win::set_up_controls();
+    // (global: plugins make windows of it too)
+    win::register_class(win::SCI_CLASS, CS_GLOBALCLASS, sci_proc);
     let npp = win::window("NotepadEXPluginMain", WS_POPUP | WS_CLIPCHILDREN, main, 0);
     let sci = [0, 1].map(|view| win::window(win::SCI_CLASS, WS_CHILD | WS_CLIPSIBLINGS, npp, view));
     plugin(|p| {
@@ -230,10 +235,13 @@ fn done(kind: usize, id: usize, bytes: &[u8]) {
     }
 }
 
-/// Whether the plugin reads the messages of the main window, or shows a
-/// window of its own in it: the windows here only stand in for the real
-/// ones, so neither does anything.
+/// Whether the plugin reads the messages of the main window, shows a
+/// window of its own in it, or made a Scintilla window: the windows here
+/// only stand in for the real ones, so none of that does anything.
 fn takes_over() -> bool {
+    if OWN_TEXT.with(|o| o.get()) {
+        return true;
+    }
     let (npp, known) = plugin(|p| {
         let docked = p.docked.iter().map(|d| d.client);
         let known: Vec<HWND> = p.sci.iter().copied().chain(docked).collect();
@@ -457,6 +465,7 @@ unsafe fn nppm(msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             };
             let h = win::window(win::SCI_CLASS, WS_CHILD | WS_CLIPSIBLINGS, parent, view);
             plugin(|p| p.sci.push(h));
+            OWN_TEXT.with(|o| o.set(true));
             h as isize
         }
         NPPM_GETOPENFILENAMES_DEPRECATED
@@ -578,6 +587,12 @@ unsafe extern "system" fn sci_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
         SCI_GETDIRECTFUNCTION => direct as *const () as isize,
         SCI_GETDIRECTSTATUSFUNCTION => direct_status as *const () as isize,
         SCI_GETDIRECTPOINTER => hwnd as isize,
+        // a window the plugin made with `CreateWindowEx`: it has no view,
+        // least of all one of the user's
+        2000..=4999 if !plugin(|p| p.sci.contains(&hwnd)) => {
+            OWN_TEXT.with(|o| o.set(true));
+            0
+        }
         2000..=4999 => sci(view, msg, w, l),
         WM_SETFOCUS => {
             sci(view, SCI_GRABFOCUS, 0, 0);

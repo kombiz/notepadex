@@ -156,9 +156,10 @@ const APART: &str = ".notepadex-apart";
 const INSIDE: &str = ".notepadex-inside";
 
 /// Plugins (by the name of their DLL) that take over the window or the
-/// editor, which only works inside NotepadEX. Others that need it are found
-/// while they run ([`Places::needs_inside`]).
-const KNOWN_INSIDE: [&str; 1] = ["HexEditor.dll"];
+/// editor, or show a Scintilla window of their own (`own.rs`), which only
+/// works inside NotepadEX. Others that need it are found while they run
+/// ([`Places::needs_inside`]).
+const KNOWN_INSIDE: [&str; 3] = ["HexEditor.dll", "AnalysePlugin.dll", "PythonScript.dll"];
 
 /// Where the plugins run: in processes of their own, except for some.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -595,6 +596,10 @@ mod tests {
         let hex = root.join("HexEditor").join("hexeditor.dll");
         let mut p = places(&root);
         assert!(p.apart(&a) && p.apart(&b) && !p.apart(&hex));
+        // they show text windows of their own
+        for own in ["AnalysePlugin.dll", "PythonScript.dll"] {
+            assert!(!p.apart(&root.join(own)), "{own}");
+        }
         assert!(p.needs_inside(&a));
         assert!(!p.needs_inside(&a), "said once");
         assert!(!p.needs_inside(&hex));

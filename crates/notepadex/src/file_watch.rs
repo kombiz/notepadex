@@ -670,9 +670,10 @@ fn ask(app: &mut App, ctx: &egui::Context) {
     app.watch.answered = !crate::os_window::native(ctx);
     match (asking, yes) {
         (Ask::Discard(_), false) => {}
-        (Ask::Reload(_) | Ask::Discard(_), true) => {
-            let follows = matches!(asking, Ask::Reload(_));
-            let go_to_end = follows && detection(app).is_some_and(|d| d.go_to_end);
+        // (typed in while it is read: the same question again)
+        (Ask::Discard(_), true) => reload_from_disk(app, id),
+        (Ask::Reload(_), true) => {
+            let go_to_end = detection(app).is_some_and(|d| d.go_to_end);
             if !reload(app, index, go_to_end) {
                 app.notify(
                     ctx,

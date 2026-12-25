@@ -363,6 +363,8 @@ pub fn locate(local: &Path) -> Option<(Server, String)> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
+    // (plugins may name it `\\?\C:\x`, also when it is not there)
+    let local = &crate::fs::plain(local.to_path_buf());
     let root = cache_root();
     remote_of(&root, local).or_else(|| {
         let canonical = crate::fs::canonicalize(&root).ok()?;
@@ -931,6 +933,18 @@ mod tests {
         assert!(Server::parse("-oProxyCommand=x").is_none());
         assert!(Server::parse("me@host:abc").is_none());
         assert!(Server::parse("a b").is_none());
+    }
+
+    /// A copy that is not there (yet), named as programs do.
+    #[test]
+    #[cfg(windows)]
+    fn copies_are_known_by_their_long_names() {
+        let s = Server::parse("me@host").unwrap();
+        let local = local_of(&s, "/srv/not there.txt");
+        let known = Some((s, "/srv/not there.txt".to_string()));
+        assert_eq!(locate(&local), known);
+        let long = format!(r"\\?\{}", local.display());
+        assert_eq!(locate(Path::new(&long)), known);
     }
 
     #[test]

@@ -762,20 +762,24 @@ fn item_name(name: &[u16]) -> String {
 
 pub const SCI_CLASS: &str = "Scintilla";
 
+/// Plugins use the controls that Notepad++'s own toolbar and dialogs set
+/// up: NppFTP makes a rebar without asking for it.
+pub fn set_up_controls() {
+    let controls = INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_WIN95_CLASSES | ICC_COOL_CLASSES | ICC_BAR_CLASSES | ICC_USEREX_CLASSES,
+    };
+    // SAFETY: a structure that lives for the call.
+    unsafe { InitCommonControlsEx(&controls) };
+}
+
 impl Host {
     /// Makes the windows plugins talk to, on the main window `npp`.
     fn new(npp: HWND) -> Host {
         // (global: plugins make windows of it too)
         register_class(SCI_CLASS, CS_GLOBALCLASS | CS_DBLCLKS, sci_proc);
         place::register_classes();
-        // Plugins use the controls that Notepad++'s own toolbar and dialogs
-        // set up: NppFTP makes a rebar without asking for it.
-        let controls = INITCOMMONCONTROLSEX {
-            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_WIN95_CLASSES | ICC_COOL_CLASSES | ICC_BAR_CLASSES | ICC_USEREX_CLASSES,
-        };
-        // SAFETY: a structure that lives for the call.
-        unsafe { InitCommonControlsEx(&controls) };
+        set_up_controls();
         let sci = [0usize, 1].map(|view| window(SCI_CLASS, WS_CHILD | WS_CLIPSIBLINGS, npp, view));
         SCI.with(|s| *s.borrow_mut() = sci.to_vec());
         // SAFETY: windows of the host; the empty region is theirs.
