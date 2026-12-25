@@ -2,7 +2,7 @@
 resolver = "2"
 members = ["crates/nex-rc", "crates/nex-cell", "crates/nex-redraw", "crates/nex-relay", "crates/nex-core", "crates/nex-convert", "crates/nex-damaged", "crates/nex-data", "crates/nex-dialogs", "crates/nex-diagram", "crates/nex-collab", "crates/nex-db", "crates/nex-kernel", "crates/nex-helpers", "crates/nex-http", "crates/nex-index", "crates/nex-log", "crates/nex-ext", "crates/nex-ext-host", "crates/nex-fence", "crates/nex-grammar", "crates/nex-plugin", "crates/nex-plugin-api", "crates/nex-profile", "crates/nex-lsp", "crates/nex-models", "crates/nex-offline", "crates/nex-session", "crates/nex-spell", "crates/nex-shell", "crates/nex-speech", "crates/nex-syntax", "crates/nex-sync", "crates/nex-umlet", "crates/nex-voice", "crates/nex-xlsx", "crates/notepadex"]
 # Plugins are built for WebAssembly, each on its own (plugins/README.md).
-exclude = ["plugins", "crates/nex-db/vendor/tiberius"]
+exclude = ["plugins", "crates/nex-db/vendor/tiberius", "crates/notepadex/vendor/egui_commonmark", "crates/notepadex/vendor/egui_commonmark_backend"]
 
 [workspace.package]
 version = "0.6.0"
@@ -126,3 +126,6 @@ tree-sitter-language = { path = "crates/nex-syntax/wasm/tree-sitter-language" }
 tree-sitter-scss = { path = "crates/nex-syntax/vendor/tree-sitter-scss" }
 # 0.13.0, with two changes (its NOTEPADEX.md)
 tiberius = { path = "crates/nex-db/vendor/tiberius" }
+# 0.27.0, with room between its lines (their NOTEPADEX.md)
+egui_commonmark = { path = "crates/notepadex/vendor/egui_commonmark" }
+egui_commonmark_backend = { path = "crates/notepadex/vendor/egui_commonmark_backend" }

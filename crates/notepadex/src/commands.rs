@@ -519,7 +519,7 @@ impl App {
             return;
         }
         if crate::markdown::handles(id) {
-            self.panels.toggle(crate::panels::Panel::MarkdownPreview);
+            crate::markdown::run(self, ctx, id);
             return;
         }
         if crate::csv_view::handles(id) {

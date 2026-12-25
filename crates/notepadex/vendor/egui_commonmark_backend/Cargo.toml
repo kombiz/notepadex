@@ -1,0 +1,72 @@
+# egui_commonmark_backend 0.27.0 with the changes in NOTEPADEX.md; without its examples.
+
+[package]
+edition = "2024"
+rust-version = "1.95"
+name = "egui_commonmark_backend"
+version = "0.27.0"
+authors = ["Erlend Walstad"]
+build = false
+include = [
+    "**/*.rs",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "Cargo.toml",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Shared code for egui_commonmark and egui_commonmark_macros"
+documentation = "https://docs.rs/egui_commonmark_backend"
+readme = "README.md"
+keywords = [
+    "commonmark",
+    "egui",
+]
+categories = ["gui"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lampsitter/egui_commonmark"
+
+[features]
+better_syntax_highlighting = ["dep:syntect"]
+embedded_image = ["dep:data-url"]
+regex = [
+    "dep:fancy-regex",
+    "dep:bitflags",
+]
+
+[lib]
+name = "egui_commonmark_backend"
+path = "src/lib.rs"
+
+[dependencies.bitflags]
+version = "2"
+optional = true
+
+[dependencies.data-url]
+version = "0.3.1"
+optional = true
+
+[dependencies.egui]
+version = "0.38.0"
+default-features = false
+
+[dependencies.egui_extras]
+version = "0.38.0"
+default-features = false
+
+[dependencies.fancy-regex]
+version = "0.16"
+optional = true
+
+[dependencies.pulldown-cmark]
+version = "0.13"
+default-features = false
+
+[dependencies.syntect]
+version = "5.0.0"
+features = ["default-fancy"]
+optional = true
+default-features = false
