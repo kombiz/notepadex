@@ -135,7 +135,7 @@ pub(crate) fn asks_whole(doc: &Document) -> bool {
 }
 
 /// The text of `doc`, put together by who needs it: the servers' thread.
-fn later(doc: &Document) -> nex_lsp::Text {
+pub(crate) fn later(doc: &Document) -> nex_lsp::Text {
     if doc.cr_breaks() {
         return doc.text().into();
     }
@@ -150,6 +150,16 @@ pub struct Lsp {
     pub(crate) native: Option<Native>,
     /// The Hierarchy panel.
     pub(crate) hierarchy: crate::hierarchy::Tree,
+}
+
+impl Lsp {
+    /// The tab `id` closed.
+    pub fn forget(&mut self, id: u64) {
+        self.chosen.remove(&id);
+        if let Some(n) = &mut self.native {
+            n.lenses.remove(&id);
+        }
+    }
 }
 
 /// Looks for the servers of the files of containers again, where none
@@ -235,9 +245,12 @@ pub fn language_of(app: &App, index: usize) -> &'static Language {
     }
 }
 
-/// The `Language` of a language a zedex extension adds ("Elixir"), made
-/// once per name: `ext:elixir`, "Elixir file".
+/// The `Language` of a language a zedex extension adds: NotepadEX's own when
+/// it has it, else one made once per name ("Roc": `ext:roc`, "Roc file").
 pub fn extension_language(name: &str) -> &'static Language {
+    if let Some(l) = lang::by_zed_name(name) {
+        return l;
+    }
     use std::sync::{Mutex, OnceLock};
     static MADE: OnceLock<Mutex<HashMap<String, &'static Language>>> = OnceLock::new();
     let mut made = MADE
@@ -262,29 +275,31 @@ pub fn extension_language(name: &str) -> &'static Language {
 /// Notepad++ language when one has that name, else `ext:<name>`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn language_name_for_extension(name: &str) -> String {
-    lang::LANGUAGES
-        .iter()
-        .find(|l| l.short_name.eq_ignore_ascii_case(name) || l.name.eq_ignore_ascii_case(name))
-        .map(|l| l.name.to_string())
-        .unwrap_or_else(|| extension_language(name).name.to_string())
+    extension_language(name).name.to_string()
 }
 
 /// Status bar text: the language's description, then the server's state.
 pub fn status_text(app: &App) -> String {
     let index = app.active.min(app.tabs.len() - 1);
     let language = language_of(app, index);
-    if let Some(n) = &app.lsp.native {
-        if let Some(state) = n.states.get(&app.tabs[index].id) {
-            if let Some(s) = describe(state, &n.progress) {
-                let problems = match crate::lsp_features::problem_counts(app) {
-                    Some((e, w)) => format!("    \u{2716} {e}  \u{26A0} {w}"),
-                    None => String::new(),
-                };
-                return format!("{}    {s}{problems}", language.long_name);
-            }
+    let server = app.lsp.native.as_ref().and_then(|n| {
+        let state = n.states.get(&app.tabs[index].id)?;
+        describe(state, &n.progress)
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let built = crate::build_errors::any(app);
+    #[cfg(target_arch = "wasm32")]
+    let built = false;
+    let mut text = language.long_name.to_string();
+    if let Some(s) = &server {
+        text.push_str(&format!("    {s}"));
+    }
+    if server.is_some() || built {
+        if let Some((e, w)) = crate::lsp_features::problem_counts(app) {
+            text.push_str(&format!("    \u{2716} {e}  \u{26A0} {w}"));
         }
     }
-    language.long_name.to_string()
+    text
 }
 
 /// The Language menu shows the tab's language checked.
@@ -506,7 +521,7 @@ fn merge_extension_servers(config: &mut Config, servers: &ExtensionServers) {
     }
 }
 
-/// The web app has neither extensions with servers nor Python environments.
+/// The web app has neither extensions with servers nor toolchains.
 #[cfg(target_arch = "wasm32")]
 type ExtensionServers = Vec<String>;
 
@@ -518,14 +533,31 @@ fn extension_servers(_app: &App) -> ExtensionServers {
 #[cfg(target_arch = "wasm32")]
 fn merge_extension_servers(_config: &mut Config, _servers: &ExtensionServers) {}
 
-#[cfg(not(target_arch = "wasm32"))]
-fn python_envs(app: &App) -> Vec<(PathBuf, nex_lsp::python::PythonEnv)> {
-    app.python_env.applied.clone()
+/// The Python environments and the toolchains the projects use.
+#[derive(Clone, Default)]
+struct Chosen {
+    python: Vec<(PathBuf, nex_lsp::python::PythonEnv)>,
+    toolchains: Vec<(PathBuf, nex_lsp::toolchain::Toolchain)>,
 }
 
-#[cfg(target_arch = "wasm32")]
-fn python_envs(_app: &App) -> Vec<(PathBuf, nex_lsp::python::PythonEnv)> {
-    Vec::new()
+impl Chosen {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn of(app: &App) -> Chosen {
+        Chosen {
+            python: app.python_env.applied.clone(),
+            toolchains: app.toolchains.applied.clone(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn of(_app: &App) -> Chosen {
+        Chosen::default()
+    }
+
+    fn put_in(self, config: &mut Config) {
+        config.python = self.python;
+        config.toolchains = self.toolchains;
+    }
 }
 
 /// `lsp.json`: a file of the settings folder; in the web app a document
@@ -592,12 +624,12 @@ pub(crate) fn from_lsp(doc: &Document, p: Position) -> usize {
 
 pub(crate) fn native<'a>(app: &'a mut App, ctx: &egui::Context) -> &'a mut Native {
     let servers = extension_servers(app);
-    let python = python_envs(app);
+    let chosen = Chosen::of(app);
     app.lsp.native.get_or_insert_with(|| {
         let config_path = config_path();
         let (mut config, _) = load_config(config_path.as_ref());
         merge_extension_servers(&mut config, &servers);
-        config.python = python.clone();
+        chosen.clone().put_in(&mut config);
         let ctx = ctx.clone();
         let mut features = crate::lsp_features::State::default();
         features.options = crate::lsp_features::Options::from_config(&config);
@@ -619,7 +651,22 @@ pub(crate) fn native<'a>(app: &'a mut App, ctx: &egui::Context) -> &'a mut Nativ
     })
 }
 
+/// The Edit menu's command that does the same as one of this menu: it asks
+/// the language server too, and knows other formatters.
+fn edit_command(id: i32) -> Option<i32> {
+    Some(match id {
+        CMD_LSP_FORMAT => crate::formatters::CMD_FORMAT,
+        CMD_LSP_FORMAT_SELECTION => crate::formatters::CMD_FORMAT_SELECTION,
+        CMD_LSP_TOGGLE_FORMAT_ON_SAVE => crate::formatters::CMD_FORMAT_ON_SAVE,
+        _ => return None,
+    })
+}
+
 fn native_command(app: &mut App, ctx: &egui::Context, id: i32, name: Option<&str>) -> bool {
+    if let Some(id) = edit_command(id) {
+        crate::formatters::run(app, ctx, id);
+        return true;
+    }
     let tab = app.tab().id;
     if matches!(id, CMD_LSP_INSTALL | CMD_LSP_RESTART | CMD_LSP_DEFINITION) {
         let n = native(app, ctx);
@@ -689,6 +736,7 @@ const CONFIG_TEMPLATE: &str = r#"{
 "#;
 
 fn request_completion(app: &mut App, ctx: &egui::Context, caret: usize, trigger: Option<char>) {
+    app.tab().view.lsp.completion_closed = false;
     let tab = app.tab().id;
     let doc = &app.tab().doc;
     let pos = to_lsp(doc, caret);
@@ -737,12 +785,12 @@ fn native_frame(app: &mut App, ctx: &egui::Context) {
     }
     // extensions enabled or disabled since: servers start over
     let servers = extension_servers(app);
-    let python = python_envs(app);
+    let chosen = Chosen::of(app);
     let n = native(app, ctx);
     if n.extension_servers != servers {
         let (mut config, _) = load_config(n.config_path.as_ref());
         merge_extension_servers(&mut config, &servers);
-        config.python = python;
+        chosen.put_in(&mut config);
         n.manager.send(Command::SetConfig(config));
         n.extension_servers = servers;
     }
@@ -781,7 +829,7 @@ fn sync_documents(app: &mut App, ctx: &egui::Context) {
         })
         .collect();
     let mut reload_config = false;
-    let python = python_envs(app);
+    let chosen = Chosen::of(app);
     native(app, ctx);
     let n = app.lsp.native.as_mut().expect("started");
     // files in an opened folder are checked with their project, others
@@ -860,7 +908,7 @@ fn sync_documents(app: &mut App, ctx: &egui::Context) {
     if reload_config {
         let (mut config, error) = load_config(n.config_path.as_ref());
         merge_extension_servers(&mut config, &n.extension_servers);
-        config.python = python;
+        chosen.put_in(&mut config);
         n.features.options = crate::lsp_features::Options::from_config(&config);
         n.manager.send(Command::SetConfig(config));
         if let Some(e) = error {
@@ -869,17 +917,17 @@ fn sync_documents(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// Starts the servers again with the Python environments now chosen
-/// (`crate::python_env`); nothing when none runs yet.
+/// Starts the servers again with the Python environments and toolchains
+/// now chosen (`crate::python_env`, `crate::toolchains`); nothing when none runs yet.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn reload_config(app: &mut App, ctx: &egui::Context) {
-    let python = python_envs(app);
+    let chosen = Chosen::of(app);
     let Some(n) = app.lsp.native.as_mut() else {
         return;
     };
     let (mut config, error) = load_config(n.config_path.as_ref());
     merge_extension_servers(&mut config, &n.extension_servers);
-    config.python = python;
+    chosen.put_in(&mut config);
     n.features.options = crate::lsp_features::Options::from_config(&config);
     n.manager.send(Command::SetConfig(config));
     if let Some(e) = error {
@@ -925,7 +973,10 @@ fn apply_event(app: &mut App, ctx: &egui::Context, e: Event) {
             if !matches!(state, ServerState::Running { .. }) {
                 if let Some(i) = find(app, doc) {
                     let l = &mut app.tabs[i].view.lsp;
-                    l.completion = None;
+                    // (not NotepadEX's own list: crate::autocomplete)
+                    if l.completion.as_ref().is_some_and(|c| !c.local) {
+                        l.completion = None;
+                    }
                     l.virtual_text.clear();
                     l.highlights.clear();
                     l.semantic = None;
@@ -991,6 +1042,11 @@ fn apply_event(app: &mut App, ctx: &egui::Context, e: Event) {
                 let start = native(app, ctx).completion.as_ref().map(|c| c.word_start);
                 crate::autocomplete::add_functions(app, start.unwrap_or(0), &mut items);
             }
+            // nor the tables of the connected database
+            if app.tab().id == doc {
+                let start = native(app, ctx).completion.as_ref().map(|c| c.word_start);
+                crate::database::add_names(app, start.unwrap_or(0), &mut items);
+            }
             let labels = find(app, doc)
                 .and_then(|i| crate::ext_labels::for_completions(app, i, &items, ctx));
             if let Some(c) = native(app, ctx).completion.as_mut() {
@@ -1029,17 +1085,11 @@ fn apply_event(app: &mut App, ctx: &egui::Context, e: Event) {
                 app.notify(ctx, "No definition found");
                 return;
             };
-            let here = app.tab().doc.path.clone();
-            if here.as_deref() != Some(loc.path.as_path()) {
-                app.open_path(&loc.path);
-            }
-            if app.tab().doc.path.as_deref() == Some(loc.path.as_path()) {
-                let tab = app.tab();
-                let pos = from_lsp(&tab.doc, loc.range.start);
-                tab.doc.set_caret(pos, false);
-                tab.view.reveal_caret = true;
-                tab.view.focus = true;
-            }
+            let at = nex_lsp::Range {
+                start: loc.range.start,
+                end: loc.range.start,
+            };
+            crate::lsp_features::go_to(app, &loc.path, at);
         }
         Event::Answer {
             request, answer, ..
@@ -1179,6 +1229,9 @@ fn refresh_completion(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let tab = &mut app.tabs[index];
+    if std::mem::take(&mut tab.view.lsp.completion_closed) {
+        n.completion = None;
+    }
     // NotepadEX's own list (crate::autocomplete) is not a server's to close
     let clear = |view: &mut crate::lsp_ui::LspView| {
         if view.completion.as_ref().is_some_and(|c| !c.local) {
@@ -1417,10 +1470,12 @@ mod tests {
     fn extension_languages() {
         assert_eq!(language_name_for_extension("PHP"), "php");
         assert_eq!(language_name_for_extension("C++"), "cpp");
-        assert_eq!(language_name_for_extension("Elixir"), "ext:elixir");
-        let l = extension_language("Elixir");
-        assert_eq!(l.long_name, "Elixir file");
-        assert!(std::ptr::eq(l, extension_language("Elixir")));
+        assert_eq!(language_name_for_extension("Elixir"), "elixir");
+        assert_eq!(language_name_for_extension("Vue.js"), "vue");
+        assert_eq!(language_name_for_extension("Roc"), "ext:roc");
+        let l = extension_language("Roc");
+        assert_eq!(l.long_name, "Roc file");
+        assert!(std::ptr::eq(l, extension_language("Roc")));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1436,7 +1491,7 @@ mod tests {
             ("phpactor".to_string(), vec!["php".to_string()], None),
             (
                 "gleam".to_string(),
-                vec!["ext:gleam".to_string()],
+                vec!["gleam".to_string()],
                 Some((
                     nex_ext_host::ExtensionInfo {
                         id: "gleam".into(),

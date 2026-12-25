@@ -1,44 +1,69 @@
 # Working on this fork
 
-A fork of [iairu/notepadex](https://github.com/iairu/notepadex), a Notepad++ rebuilt in Rust. It holds fixes, mostly gaps against Notepad++, that are tested and reviewed here first.
+This is a fork of [iairu/notepadex](https://github.com/iairu/notepadex). Some
+things exist only here and never go upstream: this file, `verify.sh`,
+`.devcontainer/`, `packaging/linux/update.sh`, the auto-updater that is off by
+default, the last lines of `.gitignore`, and `impl Drop for Ui` at the
+end of `crates/notepadex/src/uitest/driver.rs`.
 
 ## Branches
 
-| Branch | Rule |
+| Branch | What it is |
 | --- | --- |
-| `develop` | GitHub's default, a plain copy of upstream's `develop`. Never commit to it. Work read from here misses every fork fix. |
-| `fork/main` | The real head of this fork. Pull requests go here. |
-| `task/<ID>/<slug>` | One fix. Starts at `develop`, so it could go upstream as it is. Fork-only work starts at `fork/main`. |
+| `task/<ID>/<slug>` | One change. Starts at `develop`. |
+| `develop` | Where the changes come together: upstream's `develop`, plus what exists only here. |
+| `main` | What people run. Gets `develop` by pull request, never a commit of its own. |
 
-- Update a fix branch from `develop` only. Never merge `fork/main` into it and never press "Update branch": both put the fork's own files into the fix.
-- Fork-only files, never sent upstream: `AGENTS.md`, `CLAUDE.md`, `.plan/`, `docs/fork-windows.md`, `verify.sh`, `.devcontainer/`, the last lines of `.gitignore`, and `impl Drop for Ui` in `crates/notepadex/src/uitest/driver.rs`.
-- In a clone with an `upstream` remote, `gh` picks upstream. Always pass `-R kombiz/notepadex`.
-- Send nothing to upstream (pull request, issue, comment) until the owner of this fork has read the exact diff and text and said yes.
+Upstream's own branch is `upstream/develop`. Its news come in with a task branch
+that merges it.
 
 ## The gate
 
-No GitHub Actions workflow starts for `fork/main` or its pull requests. The gate is the sandbox.
-
 1. Write a test that fails without the fix. Fix it. Commit.
-2. Push, and open a draft pull request into `fork/main`.
-3. From a checkout of `fork/main`, run `.devcontainer/verify-branch <branch>`. It uses E2B, which ends for this fork on 2026-12-31. Add `docker` to use the Docker host of `verify-run`; no `docker` run is recorded yet. It merges the branch into the newest `fork/main` in a throwaway worktree and runs `verify.sh` there. Exit 0 is a pass. Tests marked `#[ignore]` are skipped.
-4. Look at the pictures in `artifacts/shots/` of the run folder (last line of the output).
-5. Get two reviews of the exact commit, by `gpt-6.3-astra` and `gemini-4-neon`. Each posts its verdict with the full SHA.
+2. Push the branch and open a draft pull request here, into `develop`.
+3. Run the sandbox: `.devcontainer/verify-branch <branch>` from a checkout of
+   `develop`. It merges the branch into the newest `develop` in a throwaway
+   worktree and runs `verify.sh` there, in E2B. Exit 0 is a pass. When E2B is
+   not available, `.devcontainer/verify-branch <branch> docker` uses the Docker
+   host that `verify-run` is set up with.
+4. Look at the pictures (see below).
+5. Get two reviews of the exact commit, by `gpt-6.3-astra` and `gemini-4-neon`.
+   Each posts its verdict on the pull request, with the full commit SHA. When
+   Astra is not available, Neon alone is enough: say so on the pull request.
 
-A new commit needs steps 3 to 5 again. Then merge into `fork/main`.
+A new commit needs steps 3 to 5 again. Then merge it into `develop`.
 
-`verify.sh` must keep its `touch` step. The files arrive with old times, and Cargo would test the code compiled in the image instead.
+A pull request to upstream needs a branch of its own, from `upstream/develop`
+with only the fix on it, and the yes of the owner of this fork to its exact
+change and text.
 
-## What the gate does not see
+## From `develop` to `main`
 
-It runs on Linux. It does not compile code under `cfg(windows)` (in `crates/notepadex/src/npp`: all of `win.rs`, `host.rs` and `own.rs`), and it does not build the installer, the website or the web app, or run `crates/nex-lsp/web`. Say so in the pull request.
+Open a draft pull request from `develop` into `main` and merge it with a merge
+commit. What is in it has passed the gate already. GitHub also runs `ci.yml` for
+it, on Windows too, when you mark it ready; look at the result before the merge.
 
-When a fix touches Windows code, read [docs/fork-windows.md](docs/fork-windows.md) and check it on Windows.
+`notepadex-update` (`packaging/linux/update.sh`) builds and installs `main` on a
+Linux computer, whenever its user wants to.
 
-## Traps
+The Release workflow is switched off in this fork's settings: it would publish a
+public release after every push to `main`. Do not switch it on without the
+owner's yes.
 
-- **Release builds replace themselves with upstream's release.** The updater is on by default and points at upstream (`crates/notepadex/src/update/desktop.rs`). Turn off Preferences > MISC. > Auto-updater in any copy you install.
-- **Taking in upstream:** fast-forward `develop`. Then, on a task branch that starts at `fork/main`, merge `develop` and open the pull request (as #21). Finish this before new fixes start: a branch from the newer `develop` brings all of upstream's new commits with it. Where both sides fixed the same thing, keep upstream's version. Changes to workflows, the updater or logins need a security review too.
-- Use made-up text in tests, never real files: the pictures are kept.
+## What the sandbox checks
 
-Plan: [.plan/V1.md](.plan/V1.md). Order of work: [.plan/BLOCKERS.md](.plan/BLOCKERS.md).
+Formatting, `cargo test --workspace --all-targets` (as upstream's CI: no
+doctests, and tests marked `#[ignore]` are skipped), Clippy for the desktop, and
+Clippy for the web app. All of it on Linux.
+
+It does **not** check what upstream's CI does on Windows (code under
+`cfg(windows)`, the release build, the installer), the tests in
+`crates/nex-lsp/web`, or the build of the website and the web app. Say so in the
+pull request when a fix touches one of these.
+
+## Interface tests
+
+`crates/notepadex/src/uitest` runs the real program without a window. In the
+sandbox every such test leaves a picture of its last screen, in
+`artifacts/shots/` of the run folder. `verify-branch` prints that folder on its
+last line. Use made-up text in tests, never real files.

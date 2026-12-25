@@ -3,15 +3,17 @@
 
 use super::msgs::*;
 use super::win::{
-    self, from_wide, to_wide, wide, CommunicationInfo, DockData, ShortcutKey, ToolbarIcon,
+    self, from_wide, to_wide, wide, CommunicationInfo, DockData, SessionInfo, ShortcutKey,
+    ToolbarIcon,
 };
+use super::wire::{self, Reader, Writer};
 use super::{buffer_id, tab_of_buffer, StatusText, ID_DYNAMIC_LAST};
 use crate::app::App;
 use crate::resources::cmd;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CheckMenuItem, SetWindowTextW, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED,
+    CheckMenuItem, MF_BYCOMMAND, MF_CHECKED, MF_UNCHECKED,
 };
 
 /// `enum winVer`: WV_WIN10.
@@ -123,7 +125,20 @@ fn repaint(app: &App) {
 /// Runs a menu command of NotepadEX now (NPPM_MENUCOMMAND, WM_COMMAND).
 pub fn command(app: &mut App, id: i32) {
     let Some(ctx) = ctx(app) else { return };
+    // the bytes are held as ANSI while a plugin edits them: it may ask for
+    // that itself
+    let i = crate::views::document_index(app, active(app));
+    let raw = app
+        .npp
+        .docs
+        .get(&app.tabs[i].id)
+        .is_some_and(|d| d.raw.is_some());
+    if id == cmd::IDM_FORMAT_ANSI && raw {
+        return;
+    }
     app.run_command(&ctx, id);
+    // the plugin may read the file next
+    crate::saving::wait_all(app);
     crate::views::normalize(app);
     repaint(app);
 }
@@ -256,7 +271,7 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         NPPM_DOOPEN => {
             let path = from_wide(l as *const u16);
             let before = app.tabs.len();
-            app.open_path(Path::new(&path));
+            crate::opening::open_now(app, Path::new(&path));
             crate::views::normalize(app);
             (app.tabs.len() >= before
                 && app
@@ -290,6 +305,7 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         NPPM_SAVECURRENTFILEAS => {
             let path = from_wide(l as *const u16);
+            crate::saving::wait_all(app);
             let i = active(app);
             if path.is_empty() {
                 return FALSE;
@@ -367,18 +383,24 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             None => FALSE,
         },
         NPPM_ENCODESCI | NPPM_DECODESCI => {
-            let i = crate::views::shown(app, w == 1).unwrap_or(active(app));
-            let old = uni_mode(app.tabs[i].doc.encoding);
-            app.tabs[i].doc.encoding = if msg == NPPM_ENCODESCI {
-                nex_core::Encoding::Utf8
-            } else {
-                nex_core::Encoding::Ansi
+            let Some(i) = Some(w)
+                .filter(|w| *w <= 1)
+                .and_then(|w| crate::views::shown(app, w == 1))
+            else {
+                return -1;
             };
-            if msg == NPPM_ENCODESCI {
-                uni_mode(app.tabs[i].doc.encoding)
-            } else {
-                old
+            // a save on its way knows the document by its text
+            crate::saving::wait_all(app);
+            let i = crate::views::document_index(app, i);
+            let old = app.tabs[i].doc.encoding;
+            let id = app.tabs[i].id;
+            let data = app.npp.docs.entry(id).or_default();
+            if msg == NPPM_DECODESCI {
+                data.decode(&mut app.tabs[i].doc);
+                return uni_mode(old);
             }
+            data.encode(&mut app.tabs[i].doc);
+            uni_mode(app.tabs[i].doc.encoding)
         }
         NPPM_SETUNTITLEDNAME => match tab_of_buffer(app, w) {
             Some(i) if app.tabs[i].doc.path.is_none() => {
@@ -534,10 +556,11 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
 
         // ----- menus, commands and shortcuts -------------------------------------------
         NPPM_GETMENUHANDLE => match &app.npp.host {
-            Some(h) if w as u32 == NPPMAINMENU => h.main_menu as isize,
+            Some(_) if w as u32 == NPPMAINMENU => super::menubar::main_menu(app) as isize,
             Some(h) => h.plugins_menu as isize,
             None => 0,
         },
+        NPPM_INTERNAL_GETMENU => super::menubar::main_menu(app) as isize,
         NPPM_SETMENUITEMCHECK => {
             if let Some(h) = &app.npp.host {
                 let flag = if l != 0 { MF_CHECKED } else { MF_UNCHECKED };
@@ -604,6 +627,7 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                         } else {
                             std::ptr::null_mut()
                         },
+                        images: [None, None],
                     });
                 }
             }
@@ -725,36 +749,18 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
         }
         NPPM_SAVESESSION => {
-            // Notepad++'s sessionInfo
-            #[repr(C)]
-            struct SessionInfo {
-                path: *const u16,
-                nb_file: i32,
-                files: *const *const u16,
-            }
             let Some(info) = (l as *const SessionInfo).as_ref() else {
                 return 0;
             };
             let path = from_wide(info.path);
-            let xml = if info.files.is_null() || info.nb_file <= 0 {
-                crate::session::to_npp_xml(app)
+            let files: Vec<String> = if info.files.is_null() {
+                Vec::new()
             } else {
-                let tabs = (0..info.nb_file as usize)
+                (0..info.nb_file.max(0) as usize)
                     .map(|n| from_wide(*info.files.add(n)))
-                    .filter(|f| Path::new(f).exists())
-                    .map(|f| nex_session::TabState {
-                        lang: Some(nex_core::lang::detect(Path::new(&f)).short_name.to_owned()),
-                        name: Some(f),
-                        ..Default::default()
-                    })
-                    .collect();
-                let session = nex_session::Session {
-                    tabs,
-                    ..Default::default()
-                };
-                nex_session::npp::to_xml(&session, app.settings.word_wrap)
+                    .collect()
             };
-            if !path.is_empty() && nex_core::safe_write::write(&path, xml).is_ok() {
+            if save_session(app, &path, files) {
                 info.path as isize
             } else {
                 0
@@ -811,27 +817,22 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             let Some(data) = (l as *const DockData).as_ref() else {
                 return FALSE;
             };
-            let floats = app.npp.docking.floats.clone();
-            if let Some(h) = app.npp.host.as_mut() {
-                if !h.panels.iter().any(|p| p.client == data.client) {
-                    h.add_panel(data, &floats);
-                    win::show_panel(app, data.client, true);
-                }
+            let host = app.npp.host.as_ref();
+            let known = host.is_none_or(|h| h.panels.iter().any(|p| p.client == data.client));
+            super::place::add(app, data);
+            // shown at once, as in Notepad++: some plugins (CSV Lint,
+            // MarkdownPanel) do not ask for it after this
+            if !known {
+                super::place::show(app, data.client, true);
             }
             TRUE
         }
         NPPM_DMMSHOW | NPPM_DMMHIDE => {
-            win::show_panel(app, l as HWND, msg == NPPM_DMMSHOW);
+            super::place::show(app, l as HWND, msg == NPPM_DMMSHOW);
             TRUE
         }
         NPPM_DMMUPDATEDISPINFO => {
-            if let Some(h) = app.npp.host.as_ref() {
-                if let Some(p) = h.panels.iter().find(|p| p.client == l as HWND) {
-                    if !p.frame.is_null() {
-                        SetWindowTextW(p.frame, wide(&p.title()).as_ptr());
-                    }
-                }
-            }
+            super::place::update_info(app, l as HWND);
             TRUE
         }
         NPPM_DMMVIEWOTHERTAB => {
@@ -839,7 +840,7 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             let host = app.npp.host.as_ref();
             let panel = host.and_then(|h| h.panels.iter().find(|p| p.name == name));
             if let Some(client) = panel.map(|p| p.client) {
-                win::show_panel(app, client, true);
+                super::place::show(app, client, true);
             }
             TRUE
         }
@@ -864,6 +865,143 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             *app.npp.unanswered.entry(msg).or_default() += 1;
             0
         }
+    }
+}
+
+/// Writes a session file: of `files`, or of what is open if there are none.
+fn save_session(app: &App, path: &str, files: Vec<String>) -> bool {
+    let xml = if files.is_empty() {
+        crate::session::to_npp_xml(app)
+    } else {
+        let tabs = files
+            .into_iter()
+            .filter(|f| Path::new(f).exists())
+            .map(|f| nex_session::TabState {
+                lang: Some(nex_core::lang::detect(Path::new(&f)).short_name.to_owned()),
+                name: Some(f),
+                ..Default::default()
+            })
+            .collect();
+        let session = nex_session::Session {
+            tabs,
+            ..Default::default()
+        };
+        nex_session::npp::to_xml(&session, app.settings.word_wrap)
+    };
+    !path.is_empty() && nex_core::safe_write::write(path, xml).is_ok()
+}
+
+/// A question of a plugin in the process `pid` ([`super::apart::ask`]): the
+/// result, and the bytes that go with it.
+pub fn asked(app: &mut App, pid: u32, question: &[u8]) -> (isize, Vec<u8>) {
+    let r = answer(app, pid, &mut Reader(question)).unwrap_or_default();
+    repaint(app);
+    r
+}
+
+fn answer(app: &mut App, pid: u32, r: &mut Reader) -> Option<(isize, Vec<u8>)> {
+    use super::apart::ask;
+    let done = |r: isize| Some((r, Vec::new()));
+    match r.number()? {
+        ask::NPP => {
+            let msg = r.number()? as u32;
+            // SAFETY: `answer` makes the memory the message expects.
+            wire::answer(false, msg, r.bytes()?, &mut |m, w, l| unsafe {
+                nppm_inner(app, m, w, l)
+            })
+        }
+        ask::SCI => {
+            let (view, msg) = (r.number()? as usize, r.number()? as u32);
+            // SAFETY: as above.
+            wire::answer(true, msg, r.bytes()?, &mut |m, w, l| unsafe {
+                super::sci_message(app, view, m, w, l)
+            })
+        }
+        ask::TEXT => {
+            let view = r.number()? as usize;
+            let known = (r.number()?, r.number()?);
+            let doc = match view {
+                0 | 1 => {
+                    let i = crate::views::shown(app, view == 1);
+                    i.map(|i| &app.tabs[crate::views::document_index(app, i)])
+                        .or(app.npp.blank.as_deref())
+                }
+                _ => app.npp.extra.get(view - 2).map(|(t, _)| &**t),
+            };
+            let Some(tab) = doc else {
+                return Some((0, Writer::default().number(-1).number(0).bytes(&[]).0));
+            };
+            let now = (tab.id as isize, tab.doc.revision() as isize);
+            if now == known {
+                return done(1);
+            }
+            let text = match app.npp.docs.get(&tab.id) {
+                Some(data) => data.all_bytes(&tab.doc),
+                None => tab.doc.text().into_bytes(),
+            };
+            let out = Writer::default().number(now.0).number(now.1);
+            Some((1, out.bytes(&text).0))
+        }
+        ask::DOCK => {
+            let client = r.number()? as HWND;
+            // only its own windows
+            if super::link::owner(client) != Some(pid) {
+                return done(FALSE);
+            }
+            let (dlg_id, mask) = (r.number()? as i32, r.number()? as u32);
+            let [name, module, info] = [r.text()?, r.text()?, r.text()?].map(|s| wide(&s));
+            let data = DockData {
+                client,
+                name: name.as_ptr(),
+                dlg_id,
+                mask,
+                icon_tab: std::ptr::null_mut(),
+                add_info: info.as_ptr(),
+                rc_float: Default::default(),
+                prev_cont: 0,
+                module_name: module.as_ptr(),
+            };
+            // SAFETY: the data NPPM_DMMREGASDCKDLG expects.
+            done(unsafe { nppm_inner(app, NPPM_DMMREGASDCKDLG, 0, &raw const data as isize) })
+        }
+        ask::TOOLBAR => {
+            let cmd = r.number()? as i32;
+            let mut images = [None, None];
+            for i in &mut images {
+                let size = [r.number()? as usize, r.number()? as usize];
+                let pixels = r.bytes()?;
+                if !pixels.is_empty() && size.iter().all(|s| (1..=256).contains(s)) {
+                    let fits = pixels.len() == size[0] * size[1] * 4;
+                    *i = fits.then(|| egui::ColorImage::from_rgba_unmultiplied(size, pixels));
+                }
+            }
+            app.npp.host.as_mut()?.toolbar.push(ToolbarIcon {
+                cmd,
+                bitmap: std::ptr::null_mut(),
+                icon: std::ptr::null_mut(),
+                icon_dark: std::ptr::null_mut(),
+                images,
+            });
+            done(TRUE)
+        }
+        ask::NEW_VIEW => done(win::new_view(app) as isize),
+        ask::SESSION_FILES => {
+            let Some(files) = session_files(&r.text()?) else {
+                return done(FALSE);
+            };
+            let out = files.iter().fold(Writer::default(), |w, f| w.text(f));
+            Some((TRUE, out.0))
+        }
+        ask::SAVE_SESSION => {
+            let path = r.text()?;
+            let files = std::iter::from_fn(|| r.text()).collect();
+            done(save_session(app, &path, files) as isize)
+        }
+        ask::COMMAND => {
+            command(app, r.number()? as i32);
+            done(0)
+        }
+        _ => None,
     }
 }
 

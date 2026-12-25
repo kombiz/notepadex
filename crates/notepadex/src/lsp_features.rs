@@ -267,13 +267,16 @@ struct Target {
     range: Range,
 }
 
+/// Problems by file, then server.
+type Problems = BTreeMap<PathBuf, BTreeMap<String, Vec<Diagnostic>>>;
+
 #[derive(Default)]
 pub struct State {
     pub options: Options,
     pending: HashMap<u64, Pending>,
     pub triggers: HashMap<u64, Triggers>,
     /// Problems by file, then server.
-    problems: BTreeMap<PathBuf, BTreeMap<String, Vec<Diagnostic>>>,
+    problems: Problems,
     actions: Option<ActionList>,
     rename: Option<RenameBox>,
     color: Option<ColorBox>,
@@ -478,10 +481,6 @@ pub fn command(app: &mut App, ctx: &egui::Context, id: i32) -> bool {
             CMD_LSP_TOGGLE_LENS => Some(("Code lenses", {
                 o.code_lens = !o.code_lens;
                 o.code_lens
-            })),
-            CMD_LSP_TOGGLE_FORMAT_ON_SAVE => Some(("Format on save", {
-                o.format_on_save = !o.format_on_save;
-                o.format_on_save
             })),
             CMD_LSP_TOGGLE_LINKED => Some(("Linked editing", {
                 o.linked_editing = !o.linked_editing;
@@ -733,6 +732,12 @@ pub fn server_format_on_save(app: &mut App, ctx: &egui::Context) -> bool {
     state(app, ctx).options.format_on_save
 }
 
+/// Edit > Format on Save was switched off: `lsp.json`'s goes with it, until
+/// the next start.
+pub fn stop_format_on_save(app: &mut App, ctx: &egui::Context) {
+    state(app, ctx).options.format_on_save = false;
+}
+
 /// The language server of tab `index` formats documents.
 pub fn can_format(app: &mut App, ctx: &egui::Context, index: usize) -> bool {
     let tab = app.tabs[index].id;
@@ -798,7 +803,7 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     };
     for tab in late {
         if let Some(i) = tab_index(app, tab) {
-            app.save_tab(i, false);
+            app.save_in_background(i, false);
         }
     }
     let ids: Vec<u64> = app.tabs.iter().map(|t| t.id).collect();
@@ -1579,7 +1584,7 @@ fn save_now(app: &mut App, ctx: &egui::Context, tab: u64) {
     st.saving.retain(|(t, _)| *t != tab);
     if waiting {
         if let Some(i) = tab_index(app, tab) {
-            app.save_tab(i, false);
+            app.save_in_background(i, false);
         }
     }
 }
@@ -1676,7 +1681,9 @@ pub fn apply_text_edits(doc: &mut Document, edits: &[TextEdit]) {
 /// Applies a workspace edit: open documents are edited in place, other
 /// files are opened and edited (unsaved). Returns the number of files.
 pub fn apply_workspace_edit(app: &mut App, edit: &WorkspaceEdit) -> usize {
+    crate::saving::wait_all(app);
     let active = app.active;
+    let only_edits = (edit.changes.iter()).all(|c| matches!(c, FileChange::Edit { .. }));
     let mut files = 0;
     for change in &edit.changes {
         match change {
@@ -1684,23 +1691,39 @@ pub fn apply_workspace_edit(app: &mut App, edit: &WorkspaceEdit) -> usize {
                 if edits.is_empty() {
                     continue;
                 }
-                let index = find_or_open(app, path);
-                if let Some(i) = index {
+                if let Some(i) = tab_with(app, path) {
                     apply_text_edits(&mut app.tabs[i].doc, edits);
                     files += 1;
+                    continue;
                 }
+                // a file that is then renamed or deleted is edited first
+                if !only_edits {
+                    crate::opening::open_now(app, path);
+                    if let Some(i) = tab_with(app, path) {
+                        apply_text_edits(&mut app.tabs[i].doc, edits);
+                        files += 1;
+                    }
+                    continue;
+                }
+                let edits = edits.clone();
+                let edit = move |app: &mut App| {
+                    let i = crate::views::document_index(app, app.active);
+                    apply_text_edits(&mut app.tabs[i].doc, &edits);
+                };
+                crate::opening::open_behind(app, path, Box::new(edit));
+                files += 1;
             }
             FileChange::Create { path } => {
-                if !path.exists() {
+                if !nex_core::fs::exists(path) {
                     if let Some(dir) = path.parent() {
-                        let _ = std::fs::create_dir_all(dir);
+                        let _ = nex_core::fs::create_dir_all(dir);
                     }
-                    let _ = std::fs::write(path, "");
+                    let _ = nex_core::fs::create_new(path);
                 }
                 files += 1;
             }
             FileChange::Rename { from, to } => {
-                if std::fs::rename(from, to).is_ok() {
+                if nex_core::fs::rename(from, to).is_ok() {
                     for t in &mut app.tabs {
                         if t.doc.path.as_deref() == Some(from.as_path()) {
                             t.doc.path = Some(to.clone());
@@ -1710,7 +1733,10 @@ pub fn apply_workspace_edit(app: &mut App, edit: &WorkspaceEdit) -> usize {
                 files += 1;
             }
             FileChange::Delete { path } => {
+                #[cfg(not(target_arch = "wasm32"))]
                 let _ = std::fs::remove_file(path);
+                #[cfg(target_arch = "wasm32")]
+                let _ = nex_core::fs::remove(path);
                 files += 1;
             }
         }
@@ -1721,7 +1747,8 @@ pub fn apply_workspace_edit(app: &mut App, edit: &WorkspaceEdit) -> usize {
     files
 }
 
-fn find_or_open(app: &mut App, path: &Path) -> Option<usize> {
+/// The tab of `path`.
+fn tab_with(app: &App, path: &Path) -> Option<usize> {
     let find = |app: &App| {
         app.tabs
             .iter()
@@ -1736,10 +1763,6 @@ fn find_or_open(app: &mut App, path: &Path) -> Option<usize> {
     {
         return Some(app.active);
     }
-    if let Some(i) = find(app) {
-        return Some(i);
-    }
-    app.open_path(path);
     find(app)
 }
 
@@ -1753,22 +1776,51 @@ fn select_range(app: &mut App, index: usize, r: Range) {
 }
 
 pub(crate) fn go_to(app: &mut App, path: &Path, r: Range) {
-    if let Some(i) = find_or_open(app, path) {
+    if let Some(i) = tab_with(app, path) {
         app.activate(i);
         select_range(app, i, r);
-    } else if app.sftp.opening.contains_key(path) {
-        // a file of a server comes a moment later
-        let at = path.to_path_buf();
-        app.open_path_then(path, move |app| {
-            if app.tabs.iter().any(|t| t.doc.path.as_ref() == Some(&at)) {
-                go_to(app, &at, r);
-            }
-        });
+        return;
     }
+    // (in the web app it may be another document that is in front)
+    let at = path.to_path_buf();
+    app.open_path_then(path, move |app| {
+        let i = if crate::platform::IS_WEB {
+            tab_with(app, &at)
+        } else {
+            Some(app.active)
+        };
+        if let Some(i) = i {
+            select_range(app, i, r);
+        }
+    });
 }
 
 /// One place: jump there. Several: list them in the Search results panel.
+#[cfg(target_arch = "wasm32")]
 fn show_locations(
+    app: &mut App,
+    ctx: &egui::Context,
+    what: &str,
+    title: &str,
+    locations: Vec<Location>,
+) {
+    // the lines of files that are not open have to be read first
+    let mut paths: Vec<PathBuf> = locations.iter().map(|l| l.path.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    if locations.len() < 2 {
+        paths.clear();
+    }
+    let (ctx, what, title) = (ctx.clone(), what.to_string(), title.to_string());
+    crate::platform::with_files(app, paths, move |app| {
+        list_locations(app, &ctx, &what, &title, locations)
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+use list_locations as show_locations;
+
+fn list_locations(
     app: &mut App,
     ctx: &egui::Context,
     what: &str,
@@ -1827,7 +1879,7 @@ fn file_hits(
     let doc: &Document = match tab {
         Some(t) => &t.doc,
         None => {
-            let bytes = std::fs::read(&path).unwrap_or_default();
+            let bytes = nex_core::fs::read(&path).unwrap_or_default();
             loaded = Document::from_bytes(&bytes);
             &loaded
         }
@@ -1885,9 +1937,12 @@ pub fn file_diagnostics(
 
 /// Count of errors and warnings over the project, for the status bar.
 pub fn problem_counts(app: &App) -> Option<(usize, usize)> {
-    let n = app.lsp.native.as_ref()?;
+    let problems = app.lsp.native.as_ref().map(|n| &n.features.problems);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (mut e, mut w) = crate::build_errors::counts(app, &|path| reported_lines(problems, path));
+    #[cfg(target_arch = "wasm32")]
     let (mut e, mut w) = (0, 0);
-    for servers in n.features.problems.values() {
+    for servers in problems.into_iter().flat_map(|p| p.values()) {
         for d in servers.values().flatten() {
             match d.severity {
                 nex_lsp::Severity::Error => e += 1,
@@ -1899,11 +1954,31 @@ pub fn problem_counts(app: &App) -> Option<(usize, usize)> {
     (e + w > 0).then_some((e, w))
 }
 
+/// The lines of a file with something a server reports, and what kind.
+#[cfg(not(target_arch = "wasm32"))]
+fn reported_lines(
+    problems: Option<&Problems>,
+    path: &Path,
+) -> std::collections::HashSet<(u32, u8)> {
+    let servers = problems.and_then(|p| p.get(path)).into_iter();
+    let all = servers.flat_map(|s| s.values()).flatten();
+    all.map(|d| (d.range.start.line, d.severity as u8))
+        .collect()
+}
+
 fn show_problems(app: &mut App, ctx: &egui::Context) {
-    let Some(n) = app.lsp.native.as_ref() else {
-        return;
-    };
-    let problems = n.features.problems.clone();
+    let native = app.lsp.native.as_ref();
+    #[allow(unused_mut)]
+    let mut problems = native.map_or_else(Problems::new, |n| n.features.problems.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let built = crate::build_errors::problems(app, &|p| reported_lines(Some(&problems), p));
+        for (path, list) in built {
+            let servers = problems.entry(path).or_default();
+            // apart from the servers, by a name none has
+            servers.insert(String::new(), list);
+        }
+    }
     let mut files = Vec::new();
     let (mut errors, mut warnings) = (0, 0);
     for (path, servers) in problems {
@@ -2198,7 +2273,7 @@ pub fn file_renamed(app: &mut App, from: &Path, to: &Path) {
     let Some(n) = app.lsp.native.as_mut() else {
         return;
     };
-    let folder = to.is_dir();
+    let folder = nex_core::fs::is_dir(to);
     let (from, to) = (from.to_path_buf(), to.to_path_buf());
     let update = n.features.options.update_imports;
     if update {
@@ -2421,8 +2496,9 @@ pub fn server_edit(app: &mut App, ctx: &egui::Context, label: Option<String>, ed
 pub fn show_document(app: &mut App, path: PathBuf, selection: Option<Range>) {
     match selection {
         Some(r) => go_to(app, &path, r),
-        None => {
-            find_or_open(app, &path);
-        }
+        None => match tab_with(app, &path) {
+            Some(_) => {}
+            None => app.open_path(&path),
+        },
     }
 }

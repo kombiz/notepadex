@@ -473,11 +473,32 @@ fn contrast(a: Color32, b: Color32) -> f32 {
 
 /// `color`, moved towards `text` as far as it takes to read it on `bg`:
 /// the links of some light themes are sky blue, for their editor only.
-fn legible(color: Color32, bg: Color32, text: Color32) -> Color32 {
+pub fn legible(color: Color32, bg: Color32, text: Color32) -> Color32 {
     (0..=10)
         .map(|step| color.lerp_to_gamma(text, step as f32 / 10.0))
         .find(|c| contrast(*c, bg) >= 3.0)
         .unwrap_or(text)
+}
+
+/// Adds a slider whose rail shows on the window. egui paints the rail with
+/// the fill of buttons and check boxes, which is all but the window's colour.
+pub fn slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
+    let rail = slider_rail(ui.visuals());
+    let fill = &mut ui.visuals_mut().widgets.inactive.bg_fill;
+    let before = std::mem::replace(fill, rail);
+    let resp = ui.add(slider);
+    ui.visuals_mut().widgets.inactive.bg_fill = before;
+    resp
+}
+
+/// The colour of a slider's rail: the edge of controls, as strong as it
+/// takes to see it on the window.
+fn slider_rail(v: &egui::Visuals) -> Color32 {
+    legible(
+        v.widgets.inactive.bg_stroke.color,
+        v.window_fill,
+        v.text_color(),
+    )
 }
 
 #[cfg(test)]
@@ -529,6 +550,15 @@ mod tests {
                 + c.b().abs_diff(f.b()) as u32;
             assert!(far >= 70, "{:?}: {c:?} on {f:?}", t.mode);
             assert!(contrast(t.text, c) >= 4.0, "{:?}: text on {c:?}", t.mode);
+            let ctx = egui::Context::default();
+            t.apply(&ctx);
+            let v = ctx.global_style().visuals.clone();
+            let rail = slider_rail(&v);
+            assert!(
+                contrast(rail, v.window_fill) >= 3.0,
+                "{:?}: {rail:?}",
+                t.mode
+            );
         }
     }
 

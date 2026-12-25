@@ -15,10 +15,11 @@
 //! - The wheel moves around, Ctrl+wheel zooms, the space bar held drags.
 //!
 //! Every change is written back into the document, only where it differs,
-//! so saving, undo, Local History and the dirty marker work as for any
+//! so saving, undo and the dirty marker work as for any
 //! file. "Open as Text" shows the JSON or XML.
 
 mod draw;
+pub use draw::filled;
 mod fonts;
 pub use fonts::add_to as add_fonts;
 mod panels;
@@ -175,13 +176,7 @@ impl Doc {
     fn goes_on_from(&mut self, old: &Doc) {
         match (self, old) {
             (Doc::Scene(new), Doc::Scene(old)) => new.set_next(old.next().clone()),
-            (Doc::File(new), Doc::File(old)) => {
-                new.set_next(&old.next());
-                let page = old.page();
-                if page < new.pages().len() {
-                    new.show_page(page);
-                }
-            }
+            (Doc::File(new), Doc::File(old)) => new.goes_on_from(old),
             _ => {}
         }
     }
@@ -191,12 +186,14 @@ impl Doc {
 #[derive(Default)]
 pub struct Boards {
     /// Tabs shown as text (by tab id).
-    as_text: HashSet<u64>,
+    pub as_text: HashSet<u64>,
     /// Tabs shown as a diagram though their name does not say so, and
     /// whether as draw.io's.
-    forced: HashMap<u64, bool>,
+    pub forced: HashMap<u64, bool>,
     views: HashMap<u64, View>,
     side: panels::Side,
+    /// Brings the pictures diagrams link to.
+    loader: crate::md_images::Loader,
     /// How many tabs there were in the last frame.
     tabs: usize,
     fonts: Option<(Fonts, bool)>,
@@ -265,9 +262,15 @@ enum Drag {
         id: Id,
         k: usize,
         points: Vec<P>,
-        /// The part of the line before point `k` moves as a whole, across.
-        part: bool,
         over: Option<Id>,
+    },
+    /// A part of a line between corners, across.
+    Part {
+        id: Id,
+        part: model::Part,
+        /// It goes across the page, and moves up and down.
+        level: bool,
+        moved: bool,
     },
     /// A shape being drawn.
     Shape {
@@ -352,6 +355,10 @@ struct View {
     pending: bool,
     /// The name of a page being typed.
     naming: Option<(usize, String)>,
+    /// The name of a layer being typed.
+    naming_layer: Option<(usize, String)>,
+    /// Addresses of pictures on their way.
+    awaited: Vec<String>,
 }
 
 impl View {
@@ -378,6 +385,8 @@ impl View {
             find: None,
             pending: false,
             naming: None,
+            naming_layer: None,
+            awaited: Vec::new(),
         }
     }
 
@@ -532,6 +541,25 @@ fn kind(app: &App, index: usize) -> Option<bool> {
     }
 }
 
+/// The same for Convert, and the page on view.
+pub fn kind_and_page(app: &App, index: usize) -> Option<(nex_redraw::Format, usize)> {
+    let page = |v: &View| match &v.doc {
+        Ok(Doc::File(f)) => f.page(),
+        _ => 0,
+    };
+    Some(if kind(app, index)? {
+        let view = app.diagram.views.get(&app.tabs[index].id);
+        (nex_redraw::Format::Drawio, view.map_or(0, page))
+    } else {
+        (nex_redraw::Format::Excalidraw, 0)
+    })
+}
+
+/// What text in diagrams is measured with.
+pub fn measure(app: &mut App) -> Fonts {
+    app.diagram.fonts(app.umlet.faces.as_ref()).0
+}
+
 /// Whether tab `index` shows its diagram rather than its text.
 pub fn shows(app: &App, index: usize) -> bool {
     kind(app, index).is_some() && !app.diagram.as_text.contains(&app.tabs[index].id)
@@ -610,7 +638,11 @@ pub fn checked(app: &App, id: i32) -> bool {
 }
 
 /// Forgets the diagrams of closed tabs.
-pub fn frame(app: &mut App) {
+pub fn frame(app: &mut App, ctx: &egui::Context) {
+    #[cfg(target_arch = "wasm32")]
+    arrived(app, ctx);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = ctx;
     let b = &mut app.diagram;
     // (nothing at all to do in most frames, however many tabs there are)
     if b.views.is_empty() && b.as_text.is_empty() && b.forced.is_empty()
@@ -622,6 +654,61 @@ pub fn frame(app: &mut App) {
     b.views.retain(|id, _| ids.contains(id));
     b.as_text.retain(|id| ids.contains(id));
     b.forced.retain(|id, _| ids.contains(id));
+}
+
+/// What a file chosen in the browser is for.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+enum Picked {
+    Library,
+    /// For the diagram of this tab.
+    Picture(u64),
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// The files that came: what for, the name and the content.
+    static PICKED: std::cell::RefCell<Vec<(Picked, String, Vec<u8>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Opens the browser's file picker.
+#[cfg(target_arch = "wasm32")]
+fn pick(ctx: &egui::Context, what: Picked) {
+    let ctx = ctx.clone();
+    crate::platform::pick_files_for(move |name, data| {
+        PICKED.with(|p| p.borrow_mut().push((what, name, data)));
+        ctx.request_repaint();
+    });
+}
+
+/// Takes in the files the browser's file picker gave.
+#[cfg(target_arch = "wasm32")]
+fn arrived(app: &mut App, ctx: &egui::Context) {
+    for (what, name, data) in PICKED.with(|p| std::mem::take(&mut *p.borrow_mut())) {
+        let note = match what {
+            Picked::Library => {
+                let text = String::from_utf8_lossy(&data).into_owned();
+                let stem = name.rsplit_once('.').map_or(&*name, |n| n.0);
+                Some(app.diagram.side.take_library(stem, &text))
+            }
+            Picked::Picture(id) => {
+                let index = app.tabs.iter().position(|t| t.id == id);
+                let Some((index, mut view)) =
+                    index.and_then(|i| Some((i, app.diagram.views.remove(&id)?)))
+                else {
+                    continue;
+                };
+                let done = add_picture(&mut view, data, None);
+                commit(app, ctx, index, &mut view);
+                app.diagram.views.insert(id, view);
+                done.err().map(|e| format!("{name}: {e}"))
+            }
+        };
+        if let Some(note) = note {
+            app.notify(ctx, note);
+        }
+    }
 }
 
 /// File > New: an untitled tab with an empty diagram.
@@ -727,6 +814,7 @@ fn sync(app: &mut App, index: usize, view: &mut View) {
         view.clicks = None;
         view.typing = None;
         view.naming = None;
+        view.naming_layer = None;
         view.guides.clear();
     }
     let ids = std::mem::take(&mut view.selected);
@@ -889,7 +977,7 @@ fn act(app: &mut App, ctx: &egui::Context, index: usize, view: &mut View, id: i3
         }
         CMD_PICTURE => insert_picture(app, ctx, view),
         CMD_LIBRARY => {
-            if let Some(note) = app.diagram.side.open_library(view.drawio, &fonts) {
+            if let Some(note) = app.diagram.side.open_library(ctx) {
                 app.notify(ctx, note);
             }
         }
@@ -1107,9 +1195,11 @@ fn insert_picture(app: &mut App, ctx: &egui::Context, view: &mut View) {
     }
 }
 
+/// The browser hands it over later: see [`arrived`].
 #[cfg(target_arch = "wasm32")]
 fn insert_picture(app: &mut App, ctx: &egui::Context, _: &mut View) {
-    app.notify(ctx, "Copy a picture and paste it into the diagram");
+    let tab = app.tabs[app.active].id;
+    pick(ctx, Picked::Picture(tab));
 }
 
 /// Adds the picture in `data`, no larger than the view, with its middle at

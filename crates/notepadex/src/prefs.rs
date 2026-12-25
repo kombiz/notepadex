@@ -64,6 +64,7 @@ pub fn defaults(title: &str, d: &mut DialogState) {
             d.set_checked("IDC_CHECK_PERFORMANCE_ENABLE", true);
             d.set_text("IDC_EDIT_PERFORMANCE_FILESIZE", "200");
             d.set_checked("IDC_CHECK_PERFORMANCE_DEACTIVATEWORDWRAP", true);
+            d.set_text(UNDO_MB, DEFAULT_UNDO_MB.to_string());
         }
         "Cloud & Link" => {
             d.set_checked("IDC_CHECK_CLICKABLELINK_ENABLE", true);
@@ -117,10 +118,12 @@ pub fn defaults(title: &str, d: &mut DialogState) {
                     "Enable on NotepadEX exit",
                 ],
             );
-            d.selected.insert("IDC_COMBO_AUTOUPDATE".to_string(), 1);
+            // off in this fork: it would install upstream's release over it
+            d.selected.insert("IDC_COMBO_AUTOUPDATE".to_string(), 0);
             d.set_checked("IDC_CHECK_ENABLEDOCSWITCHER", true);
             d.set_checked("IDC_CHECK_STYLEMRU", true);
             d.set_checked("IDC_CHECK_DETECTENCODING", true);
+            d.set_checked(crate::autoscroll::SETTING, true);
             d.set_checked("IDC_CHECK_SAVEALLCONFIRM", true);
         }
         _ => {}
@@ -142,7 +145,7 @@ pub const PRINT_VARIABLES: [(&str, &str); 7] = [
 ];
 
 /// Header and footer fonts: the first, empty, one is the editor's.
-const PRINT_FONTS: &[&str] = &[
+pub const PRINT_FONTS: &[&str] = &[
     "",
     "Arial",
     "Calibri",
@@ -157,7 +160,7 @@ const PRINT_FONTS: &[&str] = &[
     "Trebuchet MS",
     "Verdana",
 ];
-const PRINT_FONT_SIZES: &[&str] = &["", "6", "7", "8", "9", "10", "11", "12", "13", "14"];
+pub const PRINT_FONT_SIZES: &[&str] = &["", "6", "7", "8", "9", "10", "11", "12", "13", "14"];
 
 /// Header and footer fields of the Print page with the names of their
 /// group and part, for "Here display your variable settings".
@@ -170,7 +173,7 @@ const PRINT_PARTS: [(&str, &str); 6] = [
     ("IDC_EDIT_FRIGHT", "Footer Right part"),
 ];
 
-/// Texts [`sync_page`] writes, which are not settings.
+/// What [`sync_page`] writes, which is not a setting to keep.
 pub const COMPUTED: &[&str] = &[
     "IDD_DATETIMEFORMAT_RESULT_STATIC",
     "IDC_SETTINGSONCLOUD_WARNING_STATIC",
@@ -185,6 +188,9 @@ pub const COMPUTED: &[&str] = &[
     crate::integrations::COMPUTED[2],
     crate::integrations::COMPUTED[3],
     crate::font_prefs::STATUS,
+    // the system's PATH is the setting
+    crate::command_line_tools::SETTING,
+    crate::command_line_tools::STATUS,
 ];
 
 pub fn grey(d: &mut DialogState, id: &str, off: bool) {
@@ -285,6 +291,9 @@ pub fn sync_page(title: &str, d: &mut DialogState) {
             if !switcher {
                 d.set_checked("IDC_CHECK_STYLEMRU", false);
             }
+            // part of it
+            let still = d.checked(crate::motion::SETTING);
+            grey(d, crate::motion::NO_SMOOTH, still);
             // Scintilla's GDI and DirectWrite modes belong to Notepad++ on
             // Windows: NotepadEX always draws through OpenGL (WebGL on the
             // web), so the choice is kept but has nothing to switch.
@@ -297,6 +306,7 @@ pub fn sync_page(title: &str, d: &mut DialogState) {
                 crate::platform::IS_WEB,
             );
             grey(d, "IDC_COMBO_AUTOUPDATE", crate::platform::IS_WEB);
+            crate::command_line_tools::sync_page(d);
         }
         _ => {}
     }
@@ -349,7 +359,10 @@ pub fn page_events(app: &mut App, ctx: &egui::Context, title: &str, events: &Dia
                 }
             }
         }
-        "MISC." => symlink_warning(app, events),
+        "MISC." => {
+            symlink_warning(app, events);
+            crate::command_line_tools::page_events(app, events);
+        }
         crate::mcp::PAGE => crate::mcp::page_events(app, ctx, events),
         crate::integrations::PAGE => crate::integrations::page_events(app, ctx, events),
         crate::keymap::PAGE => crate::keymap::page_events(app, ctx, events),
@@ -378,8 +391,7 @@ fn symlink_warning(app: &mut App, events: &DialogEvents) {
 // ----- MISC. ------------------------------------------------------------------------
 
 /// The label beside MISC. > rendering mode, which NotepadEX cannot switch.
-pub const RENDERING_NOTE: &str =
-    "rendering mode (Notepad++ on Windows only; NotepadEX draws with OpenGL)";
+pub const RENDERING_NOTE: &str = "rendering mode (Notepad++ only; NotepadEX has OpenGL)";
 
 /// "Mute all sounds": otherwise the system's alert sound, where Notepad++
 /// beeps (nothing found, no change to go to, the text direction already
@@ -453,6 +465,8 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     nex_core::set_detect_encoding(misc.checked("IDC_CHECK_DETECTENCODING"));
     let link = app.dialogs.preference_page("Cloud & Link");
     crate::links::set_schemes(link.text("IDC_URISCHEMES_EDIT"));
+    let performance = app.dialogs.preference_page("Performance");
+    nex_core::set_undo_limit(undo_limit(performance));
     // Performance > "Deactivate Word Wrap globally" when a large file opens
     for i in 0..app.tabs.len() {
         let id = app.tabs[i].id;
@@ -531,6 +545,16 @@ fn store_cloud_choice(app: &mut App) {
 
 // ----- Performance -------------------------------------------------------------------
 
+/// Undo History > Undo memory per document, in MB (NotepadEX's own).
+const UNDO_MB: &str = "IDC_EDIT_PERFORMANCE_UNDO";
+const DEFAULT_UNDO_MB: i64 = (nex_core::DEFAULT_UNDO_LIMIT / 1024 / 1024) as i64;
+
+/// The bytes the undo history of a document may take; 0 for no limit.
+fn undo_limit(p: &DialogState) -> usize {
+    // (4096 MB are more than a 32-bit usize holds, in the web app)
+    (number(p, UNDO_MB, DEFAULT_UNDO_MB, 0, 4096) as usize).saturating_mul(1024 * 1024)
+}
+
 /// What Performance > Large File Restriction leaves on in a large file.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Large {
@@ -563,25 +587,14 @@ pub fn large_file(app: &App, index: usize) -> Option<Large> {
     })
 }
 
-/// "Suppress warning when opening ≥2GB files": false when `path` is a
-/// huge file that waits for the question (the caller stops opening it).
-pub fn may_open(app: &mut App, path: &std::path::Path) -> bool {
-    const HUGE: u64 = 2 * 1024 * 1024 * 1024;
-    if app.prefs_state.huge_ok.as_deref() == Some(path) {
-        app.prefs_state.huge_ok = None;
-        return true;
-    }
-    let size = nex_core::fs::metadata(path).map_or(0, |m| m.len);
-    if size < HUGE
+/// Whether a file of 2 GB or more opens without a question: "Suppress
+/// warning when opening ≥2GB files", or the user just agreed to it.
+pub fn big_files_open(app: &App) -> bool {
+    app.prefs_state.huge_ok.is_some()
         || app
             .dialogs
             .preference_page("Performance")
             .checked("IDC_CHECK_PERFORMANCE_SUPPRESS2GBWARNING")
-    {
-        return true;
-    }
-    app.prefs_state.huge = Some(path.to_path_buf());
-    false
 }
 
 fn huge_file_question(app: &mut App, ctx: &egui::Context) {
@@ -657,7 +670,7 @@ pub fn save_all_confirm(app: &mut App) {
 
 pub fn save_all(app: &mut App) {
     for i in 0..app.tabs.len() {
-        if app.tabs[i].doc.is_dirty() && !app.save_tab(i, false) {
+        if app.tabs[i].doc.is_dirty() && !app.save_in_background(i, false) {
             break;
         }
     }
@@ -787,7 +800,9 @@ fn panel_checkbox(p: crate::panels::Panel) -> &'static str {
         | Panel::Properties
         | Panel::Http
         | Panel::Help
+        | Panel::SharedProject
         | Panel::Plugin(_)
+        | Panel::Npp(_)
         | Panel::Todo => "IDC_CHECK_PLUGINPANEL",
     }
 }
@@ -797,8 +812,11 @@ pub fn panels_value(app: &App) -> String {
     app.panels
         .open
         .iter()
-        // crate::nexplugins opens these, with their plugin
-        .filter(|p| !matches!(p, crate::panels::Panel::Plugin(_)))
+        // their plugins open these (crate::nexplugins, crate::npp)
+        .filter(|p| {
+            use crate::panels::Panel;
+            !matches!(p, Panel::Plugin(_) | Panel::Npp(_))
+        })
         .map(|p| p.command().to_string())
         .collect::<Vec<_>>()
         .join(" ")
@@ -813,6 +831,20 @@ pub fn panels_restore(app: &mut App, value: &str) {
     );
 }
 
+/// Without a session or in multi-instance mode, a panel comes back only if
+/// it is checked under "Panel State and [-nosession]".
+fn panels_restricted(app: &App) -> bool {
+    let page = app.dialogs.preference_page("Multi-Instance & Date");
+    !app.session.persist || page.radio("IDC_MONOINST_RADIO") != "IDC_MONOINST_RADIO"
+}
+
+/// Whether the panels of Notepad++ plugins open at the last exit come back.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn plugin_panels_kept(app: &App) -> bool {
+    let page = app.dialogs.preference_page("Multi-Instance & Date");
+    !panels_restricted(app) || page.checked("IDC_CHECK_PLUGINPANEL")
+}
+
 /// The first frame: the panels open at the last exit come back. Without a
 /// session (-nosession) or in multi-instance mode, only those checked under
 /// "Panel State and [-nosession]" do, as in Notepad++.
@@ -821,8 +853,7 @@ fn restore_panels(app: &mut App) {
         return;
     };
     let page = app.dialogs.preference_page("Multi-Instance & Date");
-    let restricted =
-        !app.session.persist || page.radio("IDC_MONOINST_RADIO") != "IDC_MONOINST_RADIO";
+    let restricted = panels_restricted(app);
     let wanted: Vec<crate::panels::Panel> = ids
         .into_iter()
         .filter_map(crate::panels::Panel::from_command)
@@ -838,7 +869,10 @@ fn restore_panels(app: &mut App) {
 /// Another profile was picked: its panels take the place of the open ones.
 pub fn replace_panels(app: &mut App) {
     for p in app.panels.open.clone() {
-        app.panels.close(p);
+        // the profile does not say which of the plugins' were open
+        if !matches!(p, crate::panels::Panel::Npp(_)) {
+            app.panels.close(p);
+        }
     }
     restore_panels(app);
 }
@@ -865,6 +899,19 @@ mod tests {
     }
 
     #[test]
+    fn the_undo_limit_is_in_megabytes() {
+        // a settings file from before the setting has no such text
+        let mut d = DialogState::default();
+        assert_eq!(undo_limit(&d), nex_core::DEFAULT_UNDO_LIMIT);
+        defaults("Performance", &mut d);
+        assert_eq!(undo_limit(&d), nex_core::DEFAULT_UNDO_LIMIT);
+        d.set_text(UNDO_MB, "2");
+        assert_eq!(undo_limit(&d), 2 * 1024 * 1024);
+        d.set_text(UNDO_MB, "0");
+        assert_eq!(undo_limit(&d), 0);
+    }
+
+    #[test]
     fn pages_grey_out_dependent_controls() {
         let mut d = DialogState::default();
         defaults("MISC.", &mut d);
@@ -874,6 +921,8 @@ mod tests {
         assert!(d.checked("IDC_COMBO_SC_TECHNOLOGY_CHOICE#disabled"));
         assert_eq!(d.text("IDC_SC_TECHNOLOGY_STATIC"), RENDERING_NOTE);
         assert!(!d.checked("IDC_COMBO_AUTOUPDATE#disabled"));
+        // this fork: upstream's release must not replace it
+        assert_eq!(choice(&d, "IDC_COMBO_AUTOUPDATE"), 0);
         d.selected.insert("IDC_COMBO_FILEUPDATECHOICE".into(), 2);
         d.set_checked("IDC_CHECK_ENABLEDOCSWITCHER", false);
         sync_page("MISC.", &mut d);

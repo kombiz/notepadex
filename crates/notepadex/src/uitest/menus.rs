@@ -25,6 +25,8 @@ fn files() -> Vec<PathBuf> {
     let dir = work_dir();
     let write = |name: &str, text: &str| {
         let path = dir.join(name);
+        // an entry may have made it read-only
+        let _ = std::fs::remove_file(&path);
         std::fs::write(&path, text).unwrap();
         path
     };
@@ -337,7 +339,14 @@ impl State {
                 .map(|t| (t.name(), t.doc.text().to_string()))
                 .collect(),
             colours: app.tabs.iter().map(|t| t.colour).collect(),
-            selection: format!("{:?} {:?}", app.active, app.tabs[app.active].doc.sel),
+            selection: {
+                let tab = &app.tabs[app.active];
+                // (Begin/End Select only ticks its entry the first time)
+                format!(
+                    "{} {:?} {:?}",
+                    app.active, tab.doc.sel, tab.view.begin_select
+                )
+            },
             screen,
             clipboard,
             settings: format!("{:?}", crate::config::snapshot(app)),
@@ -647,6 +656,42 @@ fn palette_finds_the_spell_checker() {
         let before = ui.app().spell.auto;
         ui.key(Modifiers::NONE, Key::Enter);
         assert_ne!(ui.app().spell.auto, before);
+    });
+}
+
+/// Markdown, which Notepad++ has no entry for, is picked in the palette and
+/// in the Language menu.
+#[test]
+fn markdown_is_a_language_to_pick() {
+    isolated("menus::markdown_is_a_language_to_pick", || {
+        let mut ui = Ui::sized(true, &files(), egui::vec2(1100.0, 760.0));
+        ui.app().new_document();
+        ui.settle();
+        let language = |ui: &mut Ui| {
+            let index = ui.app().active;
+            crate::lsp::language_of(ui.app(), index).name
+        };
+        assert_eq!(language(&mut ui), "normal");
+        ui.app().palette.show(">");
+        ui.settle();
+        ui.type_text("markdown");
+        let rows = ui.app().palette.rows(&[], 1, &|_| None);
+        assert!(
+            rows[0].label.starts_with("Language: ") && rows[0].label.ends_with("Markdown"),
+            "{:?}",
+            rows.iter().map(|r| &r.label).collect::<Vec<_>>()
+        );
+        ui.settle();
+        ui.shot("palette-markdown");
+        ui.key(Modifiers::NONE, Key::Enter);
+        assert_eq!(language(&mut ui), "markdown");
+
+        let path = ["Language".to_string(), "K".to_string()];
+        let list = open(&mut ui, &path);
+        ui.shot("language-menu");
+        let kotlin = list.iter().find(|e| e.label == "Kotlin").expect("Kotlin");
+        ui.click_at(kotlin.rect.center());
+        assert_eq!(language(&mut ui), "kotlin");
     });
 }
 

@@ -895,6 +895,8 @@ mod native {
         if stays(app, ctx, index) {
             return;
         }
+        // the other window reads and writes the file from now on
+        crate::saving::wait_all(app);
         let mut payload = TabPayload::of(app, index);
         payload.help = crate::help::page_of(app, index);
         // onto another NotepadEX window?
@@ -949,6 +951,7 @@ mod native {
         if index >= app.tabs.len() || stays(app, ctx, index) {
             return;
         }
+        crate::saving::wait_all(app);
         let id = app.tabs[index].id;
         let mut payload = TabPayload::of(app, index);
         payload.help = crate::help::page_of(app, index);
@@ -1007,7 +1010,7 @@ mod native {
             cmd.arg("--pos-px")
                 .arg(format!("{},{}", px.x.round(), px.y.round()));
         }
-        cmd.spawn().map(|_| ())
+        cmd.spawn().map(crate::platform::let_go)
     }
 
     fn cannot_open(app: &mut App, e: std::io::Error) {
