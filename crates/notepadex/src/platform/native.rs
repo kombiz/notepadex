@@ -79,9 +79,18 @@ pub fn save_copy(app: &mut App) {
         let written =
             crate::csv_view::excel::saved_to(app, index, &path, |doc| doc.write_to(&path));
         if let Err(e) = written {
+            if nex_core::Lost::is_reason(&e) {
+                crate::lossy_save::ask(app, index, crate::lossy_save::Then::Copy(path));
+                return;
+            }
             app.dialogs.message("Save failed", e.to_string());
         }
     }
+}
+
+/// Writes a copy whose place was asked for already.
+pub fn write_copy(path: &std::path::Path, bytes: Vec<u8>) -> std::io::Result<()> {
+    nex_core::safe_write::write(path, bytes)
 }
 
 /// Seconds since 1970-01-01 in local time.
@@ -106,6 +115,9 @@ pub struct Launch {
     pub multi_inst: bool,
     /// `-nosession`: do not read or write the session.
     pub no_session: bool,
+    /// `-safeStart`: without plugins, extensions and the last session
+    /// (crate::safe_start).
+    pub safe_start: bool,
     /// `-L<langCode>`: the localization of this launch.
     pub localization: Option<String>,
     /// `-systemtray`: start in the system tray.
@@ -150,13 +162,18 @@ impl Launch {
             }
         }
         let abs = |a: std::ffi::OsString| {
-            nex_core::wsl::normalize(&nex_session::instance::absolute(std::path::Path::new(&a)))
+            let path = nex_session::instance::absolute(std::path::Path::new(&a));
+            nex_core::wsl::normalize(&nex_core::fs::plain(path))
         };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("-multiInst") => launch.multi_inst = true,
                 Some("-nosession") => launch.no_session = true,
+                Some("-safeStart") => {
+                    launch.safe_start = true;
+                    launch.no_session = true;
+                }
                 Some("-systemtray") => launch.system_tray = true,
                 Some("-openFoldersAsWorkspace") => launch.folders_as_workspace = true,
                 // Notepad++'s plugin DLLs are not loaded
@@ -220,7 +237,9 @@ impl Launch {
                 _ => {
                     let path = PathBuf::from(&arg);
                     let path = std::path::absolute(&path).unwrap_or(path);
-                    launch.files.push(nex_core::wsl::normalize(&path));
+                    launch
+                        .files
+                        .push(nex_core::wsl::normalize(&nex_core::fs::plain(path)));
                 }
             }
         }
@@ -249,6 +268,7 @@ impl Launch {
     pub fn hand_over(&self) -> bool {
         if self.multi_inst
             || self.new_window
+            || self.safe_start
             || self.session.is_some()
             || self.diff.is_some()
             || self.merge.is_some()
@@ -333,11 +353,22 @@ pub struct Written {
 }
 
 impl SessionHost {
+    /// The next write stores every text again.
+    pub fn forget_texts(&mut self) {
+        self.texts.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     /// Lets go of the session, for the window that takes its place.
     pub fn release(&mut self) {
         self.finish_writing();
         self.claim = None;
         self.listener = None;
+    }
+
+    /// Where the session `id` is stored, if it is this window's to write.
+    pub fn store_of(&self, id: &str) -> Option<&Store> {
+        let claim = self.claim.as_ref()?;
+        self.store.as_ref().filter(|_| claim.id == id)
     }
 
     pub fn save(&self, unwritten: Unwritten) -> bool {
@@ -408,10 +439,17 @@ pub fn startup(app: &mut App, ctx: &egui::Context, launch: &Launch) {
     if launch.no_session {
         app.session.persist = false;
     } else if let Some(store) = Store::open_default() {
+        let mut locked = launch.is_plain() && !store.locked().is_empty();
         let wanted = match &launch.session {
-            Some(id) => store.load(id).or_else(|| {
-                nex_session::is_valid_id(id).then(|| nex_session::Session::new(id.clone()))
-            }),
+            Some(id) => match store.load(id) {
+                // it keeps its texts: this window goes on as another one
+                Some(s) if store.is_locked(&s) => {
+                    locked = true;
+                    None
+                }
+                Some(s) => Some(s),
+                None => nex_session::is_valid_id(id).then(|| nex_session::Session::new(id.clone())),
+            },
             // Preferences > Backup: "Remember current session for next launch"
             None if launch.new_window || !crate::file_prefs::remember_session(app) => None,
             None => store.previous(),
@@ -419,6 +457,7 @@ pub fn startup(app: &mut App, ctx: &egui::Context, launch: &Launch) {
         match wanted.and_then(|s| store.claim(&s.id).map(|c| (s, c))) {
             Some((session, claim)) => {
                 crate::session::restore_folders(app, &session);
+                let edits = crate::huge_view::kept::find(app, &store, &session);
                 let restored = crate::crash::part("restoring the session", || {
                     crate::session::apply(app, &session);
                 });
@@ -426,6 +465,7 @@ pub fn startup(app: &mut App, ctx: &egui::Context, launch: &Launch) {
                     app.session.id = session.id.clone();
                     app.session.desktop.claim = Some(claim);
                     tell_unreadable(app, &store, &session);
+                    crate::huge_view::kept::opened(app, ctx, edits, &session);
                 } else {
                     // what came back goes on as another session: the stored
                     // one keeps the text of the rest
@@ -452,6 +492,16 @@ pub fn startup(app: &mut App, ctx: &egui::Context, launch: &Launch) {
             for other in store.others_to_reopen(&app.session.id) {
                 reopen(&other.id);
             }
+        }
+        if locked {
+            app.dialogs
+                .message("Session", crate::vault::locked_message(store.dir()));
+        }
+        if launch.is_plain() {
+            let store = store.clone();
+            let _ = std::thread::Builder::new()
+                .name("closed sessions".into())
+                .spawn(move || store.seal_closed());
         }
         app.session.desktop.store = Some(store);
     }
@@ -507,11 +557,9 @@ pub fn reopen(id: &str) {
         return;
     }
     if let Ok(exe) = crate::appimage::program() {
-        let _ = std::process::Command::new(exe)
-            .arg("--session")
-            .arg(id)
-            .spawn()
-            .map(let_go);
+        let mut command = std::process::Command::new(exe);
+        command.arg("--session").arg(id);
+        let _ = crate::vault::start_window(&mut command).map(let_go);
     }
 }
 
@@ -573,8 +621,9 @@ pub fn closing(app: &mut App, asked: bool) -> bool {
         // asked about
         let stored = crate::session::write(app, true);
         // the session never keeps the text of a password-protected
-        // document or of a huge file, so their unsaved changes are asked
-        // about
+        // document, so its unsaved changes are asked about. Those of a huge
+        // file are kept for a crash, but they are lost when another program
+        // changes the file before the next start: they are asked about too
         let protected = app
             .tabs
             .iter()

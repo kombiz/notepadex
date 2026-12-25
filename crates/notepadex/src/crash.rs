@@ -248,6 +248,7 @@ fn restart(app: &mut App, rescue: bool) -> ! {
     if rescue {
         let _ = guarded("rescue", || rescue_unsaved(app));
     }
+    let _ = guarded("huge files", || crate::huge_view::kept::flush(app));
     report::ended();
     // one that fails right away would do so forever
     if crate::startup::uptime() > Duration::from_secs(20) {
@@ -255,7 +256,8 @@ fn restart(app: &mut App, rescue: bool) -> ! {
         if app.session.persist {
             crate::platform::reopen(&app.session.id);
         } else if let Ok(exe) = crate::appimage::program() {
-            let _ = std::process::Command::new(exe).arg("-nosession").spawn();
+            let mut command = std::process::Command::new(exe);
+            let _ = crate::vault::start_window(command.arg("-nosession"));
         }
     }
     std::process::exit(101);
@@ -278,7 +280,7 @@ fn rescue_unsaved(app: &App) {
         if !d.is_dirty() || t.split.shadow || d.is_outside() || (in_session && !d.is_encrypted()) {
             continue;
         }
-        let Ok(bytes) = d.file_bytes() else { continue };
+        let Ok(bytes) = d.whole_bytes() else { continue };
         let name: String = t
             .name()
             .chars()
@@ -301,18 +303,21 @@ pub fn saves_dir() -> PathBuf {
 /// opened as unsaved documents, and the reports of the last run are shown.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn startup(app: &mut App) {
-    for u in nex_core::safe_write::unfinished(&saves_dir()) {
-        // \\?\C:\x there, C:\x in the tabs
-        let path = nex_core::fs::plain(u.path.clone());
+    // they wait for the next normal start, with the session
+    if crate::safe_start::on() {
+        return;
+    }
+    for mut u in nex_core::safe_write::unfinished(&saves_dir()) {
+        u.path = nex_core::fs::plain(u.path);
         let index = match app
             .tabs
             .iter()
-            .position(|t| !t.split.shadow && t.doc.path.as_ref() == Some(&path))
+            .position(|t| !t.split.shadow && t.doc.path.as_ref() == Some(&u.path))
         {
             Some(i) => i,
             None => {
                 let mut doc = nex_core::Document::from_bytes(&u.bytes);
-                doc.path = Some(path);
+                doc.path = Some(u.path.clone());
                 app.push_tab(doc, String::new());
                 app.tabs.len() - 1
             }
@@ -433,9 +438,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     .on_hover_text("From the next start on, in a process of its own: a crash of the plugin then does not close NotepadEX. A few plugins may miss something there.")
                     .clicked()
                 {
-                    let mut apart = crate::npp::guard::apart(&root);
-                    apart.set(dll, true);
-                    *back = apart.store(&root).is_ok()
+                    let mut places = crate::npp::guard::places(&root);
+                    places.choose(dll, true);
+                    *back = places.store(&root).is_ok()
                         && crate::npp::guard::allow(&root, dll).is_ok();
                 }
                 if ui

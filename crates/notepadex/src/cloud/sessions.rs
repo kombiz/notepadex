@@ -73,7 +73,7 @@ enum Intent {
 }
 
 /// A name for this device, shown in the session pickers of the others.
-pub(super) fn device_name() -> String {
+pub fn device_name() -> String {
     #[cfg(target_arch = "wasm32")]
     {
         let agent = web_sys::window()
@@ -114,7 +114,7 @@ pub(super) fn device_name() -> String {
     }
 }
 
-pub(super) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     #[cfg(target_arch = "wasm32")]
     {
         js_sys::Date::now() as u64
@@ -161,6 +161,11 @@ fn save_set(name: &str, set: &[SessionId]) {
 /// known (desktop: at the first frame; web: when the user has picked one).
 pub(super) fn start(cloud: &mut Cloud, host: &Host) {
     cloud.links_name = "links".into();
+    // each tab of the browser has a session of its own
+    #[cfg(target_arch = "wasm32")]
+    {
+        cloud.links_name = format!("links-{}", crate::platform::web_store::place());
+    }
     host.send(Command::Attach { session: None });
 }
 

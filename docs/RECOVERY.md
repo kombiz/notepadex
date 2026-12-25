@@ -1,6 +1,7 @@
 # Crashes, power cuts and full disks
 
-What NotepadEX does so that no text is lost, and what it can't do.
+What NotepadEX does so that no text is lost, and what it can't do. A [robot](ROBOT.md) tests it: it uses
+NotepadEX at random, kills it and looks for lost text.
 
 ## Saving a file
 
@@ -32,10 +33,162 @@ not affected, and NotepadEX says which text it couldn't read. If the session's o
   and NotepadEX tries again every few seconds.
 - If another program changed a file while its unsaved text was only in the session, NotepadEX
   asks about it after the restart.
-- Unsaved changes to password-protected documents and to files too large to load are never put
-  in the session. Save those yourself.
+- Saving never undoes another program's change without a question, also after a restart: NotepadEX
+  looks at the file right before it writes it, and offers to compare or merge the two texts.
+  The web app does this for files it writes in place (Chrome, Edge and other Chromium browsers) and
+  for notes in the browser's storage. Other browsers download a new file instead.
+- Unsaved changes to password-protected documents are never put in the session. Save those yourself.
+- Files too large to load have [their own way](#huge-files).
 - With the session snapshot turned off in Preferences > Backup, unsaved text isn't kept between
-  runs.
+  runs, except in documents [closed without saving](#documents-closed-without-saving).
+
+### Huge files
+
+Files of 512 MB and more stay on the disk while you edit them. Each unsaved change is recorded at once in
+`sessions/<session id>/<id>.edits` of the settings folder, and is safe from a power cut about a second later.
+After a crash, the next start brings the changes back, still unsaved, with their undo steps. The record holds
+only the changes, so it stays small however large the file is. It is deleted when the file is saved or closed.
+
+- The changes fit only the file they were made in. If text was added to its end meanwhile, they still
+  fit. If another program changed it otherwise, NotepadEX says so, opens what you had put in as a new document
+  and keeps the record as `<id>.edits.damaged`.
+- If the file isn't there, for example on a drive that is not connected, the changes are kept until a start at
+  which it is.
+- Closing NotepadEX still asks whether to save a huge file.
+- Undoing a change after you saved brings back text that is in no file any more. Up to 1 GB of it is recorded.
+  Above that, and when the disk is full, the status bar says that the changes are not kept.
+- Nothing is recorded with the session snapshot turned off, or with `-nosession`.
+
+`crates/notepadex/src/huge_view/kept.rs` and `crates/nex-core/src/huge/edits.rs` have the details.
+
+### Tabs of the web app
+
+Each browser tab keeps its own documents in the browser's IndexedDB, so tabs don't replace each other's.
+
+- **Reloading a tab** brings back its own documents.
+- **Opening a new tab** brings back the documents of tabs you closed. If you closed several, they all
+  come back in that tab. When two of them had different text for the same file, the second opens as a
+  document without a file.
+- **If a tab disappeared without being closed**, for example after a crash, a new tab brings back its
+  documents once no other NotepadEX tab is open.
+- **In a browser without Web Locks** (Safari before 15.4), NotepadEX can't tell which tabs are open. A new
+  tab then also takes over a tab that stored nothing for ten minutes.
+
+### Documents closed without saving
+
+When you close a document and answer **No** to "Save file?", its text stays for 7 days. **File > Restore
+Recent Closed File** (`Ctrl+Shift+T`) brings back what you closed last, with the changes you didn't save.
+**File > Closed Without Saving** lists all of them, and its **Delete All** deletes them at once.
+
+Each document is a file in `closed` in the settings folder of this computer. The text and the document's
+name are encrypted with the key described below. The file is deleted once the document is open again and
+stored in the session, saved or closed.
+
+- At most 50 documents and 200 MB are kept. The oldest go first.
+- Text that can't be encrypted (no credential store, or a settings folder chosen with `-settingsDir`,
+  and no [master password](#master-password)) is not written to the disk. Such a document can come back until you close the window. The same goes for
+  the web app, until you leave the page, and for windows started with `-nosession`.
+- Password-protected documents and files too large to load are not kept.
+- If the file is open again, the unsaved text opens beside it as a document of its own.
+- **Preferences > Backup > Keep documents closed without saving** turns this off. Documents that were
+  kept before stay until their 7 days are over or you delete them.
+
+### Encryption
+
+The texts are encrypted (XChaCha20-Poly1305), as `<text>.sealed` in the session's folder. The keys are
+in the Windows Credential Manager, the macOS Keychain or the Secret Service on Linux; `keys/text-key`
+in the settings folder names the one in use. No key is ever replaced or deleted, and every file names
+its own. The records of [huge files](#huge-files), changed Excel workbooks that are in no file yet
+(`workbooks`) and the list of channels (`channels.sealed`) are encrypted the same way. `crates/notepadex/src/vault.rs` has the details.
+
+- Text stored by an earlier version stays readable and is encrypted when it is stored again.
+- Without a credential store, or when it doesn't answer within 30 seconds, new text is stored
+  unencrypted, as before. So is text in a settings folder chosen with `-settingsDir`, which may
+  be moved to another computer. A [master password](#master-password) covers both.
+- If the key of a session can't be read, the session is left as it is and NotepadEX goes on with a
+  new one, and says so. The session opens at the next start at which the key can be read.
+- An earlier version can't read encrypted text. It leaves the files, and the text comes back as
+  "recovered 1" and so on when a newer version opens the session.
+- The key is only on this computer. A copy of the settings folder on another one doesn't open the
+  text. A [backup](BACKUP.md) brings the key along, so use that to move.
+- Texts in `recovered` and `saves`, which are there to be opened by hand or for a moment only, are not
+  encrypted, nor are file names.
+
+### Master password
+
+**Preferences > Backup > Master Password...** sets a password that NotepadEX asks for at each start. All that
+the list above encrypts is then encrypted with keys that only this password opens, whatever the computer:
+also without a credential store, and in a settings folder chosen with `-settingsDir`, on every computer the
+folder goes to. The passwords and keys of settings are encrypted the same way, and so is `apiKeys.json`
+where there is no credential store.
+
+- The keys are in `keys/master-password`, an age file in JSON (scrypt, 2^18), with a second copy beside it.
+  The password itself is stored nowhere.
+- Setting it encrypts at once what is stored unencrypted. Only undo data of earlier replacements and
+  workbooks kept before stay as they are, until their 30 and 90 days are over.
+- **Continue Without It** at the start leaves the last session closed. Unsaved text and passwords are not
+  stored in that run, instead of being stored unencrypted.
+- Windows that NotepadEX opens itself get the keys from the window that opens them. A window that was open
+  when another one set the password asks for it.
+- After **Remove**, new text is stored as it would be without a master password. The older keys go to the
+  credential store, or without one into files in `keys` that only you can read.
+- A forgotten password can't be recovered. **Forgot the password?** starts over: the session opens without
+  the texts that can't be read, and the encrypted files are kept.
+- A [backup](BACKUP.md) and a restore need the master password entered. The backup opens with its own
+  password. On a computer with a master password, the keys that a restore brings are kept behind it. Text that
+  the backup has unencrypted stays so until it is stored again.
+- A copy of the settings folder made before the password was changed still opens with the old one.
+- The key of the MCP server is not covered without a credential store, because assistants connect
+  while nobody can enter a password. Neither are the terminals that come back after a restart.
+- The web app has no master password.
+
+`crates/notepadex/src/master_password.rs` and `crates/nex-core/src/master.rs` have the details.
+
+## Replace in Files
+
+What takes back a replacement (Replace in Files or Projects, Structural Replace, links that follow a renamed
+file) is kept in `replacements` in the settings folder, so its undo also works after a restart or a crash.
+Each replacement has one file there. What takes back the changes of a file is written before the file is
+changed, so a crash in the middle leaves a way back. The next start then says that the replacement was cut short.
+
+- The last 20 replacements are kept, for 30 days. One that was undone is removed.
+- They are encrypted with the key of unsaved text, and stored unencrypted where that is.
+- Changes to password-protected documents are not kept. Changes to documents that are in no file are kept only
+  while the session snapshot is on.
+- A file that was changed after the replacement is left out of the undo.
+- After a power cut, the last files changed may be missing: the disk is not waited for at each file.
+- The web app keeps nothing after its page is closed.
+
+`crates/notepadex/src/undo_log/mod.rs` has the details.
+
+## Settings
+
+NotepadEX keeps good copies of `config.xml` (Preferences and the View menu), `shortcuts.xml` (shortcuts,
+macros and Run commands), the Style Configurator's changes, `settings.json` and the same files of each
+[profile](PROFILES.md). They are in `good-copies` in the settings folder of this computer, also when
+Preferences > Cloud & Link keeps the settings elsewhere. There is one copy for each day a file changed
+on, and the last five are kept.
+
+- **A damaged file** is replaced with its newest copy at the next start, or when NotepadEX next reads or
+  writes it. A message says so. What was in the damaged file is kept beside the copies as
+  `damaged-....xml`. Without a copy, the defaults apply.
+- **A mistake made while editing `config.xml` or `shortcuts.xml` by hand** counts as damage if the file
+  is no longer valid XML. The message names your version, so you can correct it and put it back.
+- **A mistake in `settings.json`** does not. NotepadEX says what is wrong and leaves the file to you. It
+  restores the file only if it has bytes that are not text.
+- **A file that can't be read for a moment**, because another program holds it or a network drive is
+  away, is never overwritten. The newest copy applies until then, and changed preferences are written as
+  soon as the file can be read again.
+- **Deleting a file** resets those settings, as before. No copy is restored.
+
+To go back to an earlier day yourself, close NotepadEX and copy that day's file over the one in the
+settings folder. The copies of `config.xml` leave out the GitHub token and the webhook address of
+Preferences > Integrations.
+
+**In the web app** the settings are in the browser's `localStorage` and the copies in its IndexedDB,
+which browsers store separately. Damaged settings are replaced in the same way, and the damaged text
+opens as a new document. If the browser loses the whole `localStorage`, all copied settings come back.
+Clearing the site's data in the browser removes both.
 
 ## When a part of NotepadEX fails
 
@@ -44,29 +197,58 @@ three errors in a row a panel shows a **Try Again** button. If the whole window 
 NotepadEX stores the session and starts again. Unsaved text the session doesn't keep goes to the
 `recovered` folder in the settings folder.
 
-A Notepad++ plugin that crashes in its own code still ends NotepadEX, because it runs inside the
-same program (Windows). The next start leaves that plugin out, so that it can't end NotepadEX again,
-and the Crash Reports window names it. **Load It Again** there, or **Activate** in Plugins Admin >
+Notepad++ plugins (Windows) run in processes of their own, so one that crashes doesn't end NotepadEX.
+NotepadEX says so and goes on without the plugin until the next start. When a plugin does nothing for
+10 seconds, NotepadEX asks whether to stop it.
+
+A plugin that [runs inside NotepadEX](#plugins-that-run-inside) still ends it with a crash. The next
+start leaves that plugin out, so that it can't end NotepadEX again, and the Crash Reports window names it. **Load It Again** there, or **Activate** in Plugins Admin >
 Installed, brings it back at the start after that. So does an update of the plugin.
 
 The plugin is recognized by the code that failed or, when nothing else is known, by being the one
 NotepadEX was running when it ended. Ending NotepadEX in the Task Manager while a plugin runs or
 shows its dialog therefore leaves that plugin out too.
 
-### Running a plugin separately
+### Plugins that run inside
 
-**Run Separately** in Plugins Admin > Installed, or **Run It Separately** in the Crash Reports
-window, gives a Notepad++ plugin a process of its own from the next start on. When it crashes there,
-NotepadEX says so and goes on without it until the next start. When it does nothing for 10 seconds,
-NotepadEX asks whether to stop it. **Run Inside** undoes this.
+Some things only work inside NotepadEX. These plugins run there:
 
-Plugins run inside NotepadEX unless you choose otherwise, because a separate one has limits:
+- HexEditor, which takes the place of the editor.
+- Plugins that exchange messages with each other (`NPPM_MSGTOPLUGIN`), take over the messages of the
+  main window or show a window of their own in it. NotepadEX notices this while the plugin runs, asks
+  you to restart, and runs it inside from then on.
+- Plugins you choose **Run Inside** for in Plugins Admin > Installed. Try this when a plugin misses
+  something. It also helps a plugin that is slow with large documents, because each message from
+  another process takes longer.
 
-- Each message to NotepadEX takes longer, which shows in plugins that go through a large document
-  piece by piece.
-- It can't exchange messages with other plugins (`NPPM_MSGTOPLUGIN`).
-- What it draws on the editor or changes in the main window by itself, instead of asking NotepadEX,
-  has no effect.
+**Run Separately** in the same place, or **Run It Separately** in the Crash Reports window, gives a
+plugin a process of its own again. NotepadEX keeps to your choice. Each choice takes effect at the next
+start.
+
+## When NotepadEX doesn't start
+
+A start counts as failed when NotepadEX crashes, or hangs until you end it, within the first 20 seconds.
+The next time you open NotepadEX, it asks what to do before it loads anything:
+
+- **Start Safely** leaves out Notepad++ plugins, NotepadEX plugins, startup scripts, Zed extensions and
+  the last session. Nothing is deleted. The session and its unsaved text open at the next normal
+  start. A safe start has no session of its own, so save what you write there. Its **Safe Start** window
+  has a **Restart Normally** button.
+- **Return to v...** appears when NotepadEX was updated and the new version hasn't started well yet. The
+  version you leave isn't installed again automatically. **? > Update NotepadEX** still offers it.
+- **Start Normally** tries again with everything.
+
+On Windows the box has the system's own buttons, and its text says what each one does. On Linux it needs
+`zenity`. Without it, NotepadEX starts safely without asking.
+
+`notepadex -safeStart` starts safely at any time.
+
+How the previous version comes back depends on how NotepadEX was installed:
+
+| Installed with | What happens |
+|---|---|
+| Windows `.zip`, macOS, Linux `.tar.gz`, AppImage | The files of the previous version are kept until the new one has run for 20 seconds. They are put back at once, without the internet. |
+| Windows installer, `.deb` | NotepadEX starts safely, downloads the previous version and installs it after you quit. Both versions need this feature. |
 
 ## Crash reports
 

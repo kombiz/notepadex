@@ -230,6 +230,11 @@ impl App {
             crate::profiles::run(self, ctx, id);
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::backup::handles(id) {
+            crate::backup::run(self, ctx, id);
+            return;
+        }
         if crate::nexplugins::handles(id) {
             crate::nexplugins::run(self, ctx, id);
             return;
@@ -261,6 +266,11 @@ impl App {
         }
         if crate::encryption::handles(id) {
             crate::encryption::run(self, ctx, id);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == crate::master_password::CMD_MASTER_PASSWORD {
+            self.master_password.open();
             return;
         }
         if crate::replace_files::handles(id) {
@@ -296,6 +306,10 @@ impl App {
             crate::test_explorer::run(self, ctx, id);
             return;
         }
+        if crate::profiler::handles(id) {
+            crate::profiler::run(self, ctx, id);
+            return;
+        }
         if crate::repl::handles(id) {
             crate::repl::run(self, ctx, id);
             return;
@@ -322,6 +336,32 @@ impl App {
         }
         if crate::convert_ui::handles(id) {
             crate::convert_ui::run(self, ctx, id);
+            return;
+        }
+        if id == crate::restricted::CMD_RESTRICTED {
+            crate::restricted::run(self, ctx);
+            return;
+        }
+        if crate::publish::handles(id) {
+            crate::publish::run(self, ctx);
+            return;
+        }
+        if id == crate::fence::CMD_ACCESS {
+            crate::fence::run(self, ctx);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == crate::connections::CMD_SHOW {
+            crate::connections::run(self, ctx);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == crate::helpers::CMD_SHOW {
+            crate::helpers::run(self);
+            return;
+        }
+        if crate::trust::handles(id) {
+            crate::trust::run(self, ctx, id);
             return;
         }
         if crate::devcontainer::handles(id) {
@@ -572,7 +612,7 @@ impl App {
             // ----- File ----------------------------------------------------
             IDM_FILE_NEW => self.new_document(),
             IDM_FILE_OPEN => crate::platform::open_dialog(self),
-            IDM_FILE_RELOAD => crate::file_watch::reload_command(self),
+            IDM_FILE_RELOAD => crate::file_watch::reload_asked(self, active),
             IDM_FILE_SAVE => {
                 // format on save: the save follows the formatting
                 let formatting = crate::formatters::format_before_save(self, ctx, active);
@@ -1144,6 +1184,7 @@ impl App {
             _ if crate::search_ops::run(self, ctx, id) => {}
             _ if crate::file_ops::run(self, ctx, id) => edited = false,
             _ if crate::file_prefs::run(self, id) => edited = false,
+            _ if crate::closed_unsaved::run(self, id) => edited = false,
             _ if crate::view_ops::run(self, ctx, id) => edited = false,
             _ if crate::syntax::run_command(self, ctx, id) => edited = false,
             _ if crate::lsp::run_command(self, ctx, id) => {}

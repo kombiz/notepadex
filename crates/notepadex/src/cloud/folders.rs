@@ -25,8 +25,7 @@ const MAX_READ: u64 = 4 * 1024 * 1024;
 pub struct FolderSync {
     /// The synced folders of this device.
     list: Vec<LocalFolder>,
-    /// Their roots as the paths of tabs are written: without links and, on
-    /// Windows, as `\\?\C:\...`.
+    /// Their roots as the paths of tabs are written: without links.
     roots: Vec<PathBuf>,
     /// The engine was told about `list`.
     sent: bool,

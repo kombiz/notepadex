@@ -11,11 +11,22 @@
 //! Programs run on the server with the system's own `ssh` (OpenSSH), so
 //! `~/.ssh/config`, keys, the agent and `known_hosts` work as in a
 //! terminal. A password typed in NotepadEX reaches `ssh` through
-//! `SSH_ASKPASS` (NotepadEX itself, started with [`ASKPASS_ENV`]).
+//! `SSH_ASKPASS` (NotepadEX itself, started with [`ASKPASS_ENV`]), and so
+//! does the question about a server that is not known yet
+//! (crate::ssh_key).
+//!
+//! The commands that run and answer ([`run`]) share one connection a server
+//! (`shared`); what stays open or sends a lot has its own ([`command`],
+//! [`run_bytes`]).
 //!
 //! A dev container is a server too ([`Kind`]): the same functions reach it
 //! with `docker exec` or `podman exec` (crate::container). One that runs on
 //! an SSH server ([`Server::via`]) is reached with that command over `ssh`.
+
+#[cfg(not(target_arch = "wasm32"))]
+mod shared;
+#[cfg(not(target_arch = "wasm32"))]
+pub use shared::{watch, News, Watch};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -355,7 +366,7 @@ pub fn locate(local: &Path) -> Option<(Server, String)> {
     let root = cache_root();
     remote_of(&root, local).or_else(|| {
         let canonical = crate::fs::canonicalize(&root).ok()?;
-        remote_of(&canonical, &crate::fs::plain(local.to_path_buf()))
+        remote_of(&canonical, local)
     })
 }
 
@@ -452,6 +463,9 @@ pub fn cannot_start(e: &std::io::Error) -> String {
     }
 }
 
+/// Said when the host key of a server was not accepted.
+const UNKNOWN_KEY: &str = "NotepadEX did not connect, because the server's host key is not trusted. Connect again in File > Open from Server (SFTP) to see the key and decide. If no question comes, connect once with ssh in a terminal.";
+
 /// The lines of ssh's error output worth showing, or `nothing` when it said
 /// nothing, and whether the login was refused.
 pub fn explain(stderr: &str, nothing: &str) -> (String, bool) {
@@ -468,6 +482,11 @@ pub fn explain(stderr: &str, nothing: &str) -> (String, bool) {
         .any(|l| l.contains("REMOTE HOST IDENTIFICATION HAS CHANGED"))
     {
         "The server's host key has changed since the last connection, which can mean someone is intercepting it. NotepadEX refuses to connect: if the change is expected, remove the old key with `ssh-keygen -R <host>`.".to_string()
+    } else if lines
+        .iter()
+        .any(|l| l.contains("Host key verification failed"))
+    {
+        UNKNOWN_KEY.to_string()
     } else if lines.is_empty() {
         nothing.to_string()
     } else {
@@ -479,6 +498,7 @@ pub fn explain(stderr: &str, nothing: &str) -> (String, bool) {
 /// The options of every `ssh` NotepadEX runs, and the port and user of
 /// `server`; the host and the command come after them. `tty` asks for a
 /// terminal (the terminal panel); `password`: a password can be asked.
+/// The caller sets [`askpass_env`] too, which the questions go through.
 pub fn options(server: &Server, password: bool, tty: bool) -> Vec<String> {
     let mut a: Vec<String> = vec![
         if tty { "-tt" } else { "-T" }.into(),
@@ -489,19 +509,25 @@ pub fn options(server: &Server, password: bool, tty: bool) -> Vec<String> {
         "ConnectTimeout=15",
         "ServerAliveInterval=30",
         "ServerAliveCountMax=3",
-        "StrictHostKeyChecking=accept-new",
     ] {
         a.push("-o".into());
         a.push(o.into());
     }
-    // the terminal asks in the terminal; the rest never waits for a
-    // prompt nobody sees
+    // the terminal asks in the terminal; the rest asks about a new server
+    // in a window (crate::ssh_key), and never waits for a prompt nobody
+    // sees
+    let asks = tty || crate::ssh_key::can_ask();
+    a.push("-o".into());
+    a.push(format!(
+        "StrictHostKeyChecking={}",
+        if asks { "ask" } else { "yes" }
+    ));
     if !tty {
         a.push("-o".into());
-        if password {
+        if password || asks {
             a.push("BatchMode=no".into());
             a.push("-o".into());
-            a.push("NumberOfPasswordPrompts=1".into());
+            a.push(format!("NumberOfPasswordPrompts={}", u8::from(password)));
         } else {
             a.push("BatchMode=yes".into());
         }
@@ -552,11 +578,21 @@ pub fn in_dir(dir: &str, script: &str) -> String {
 }
 
 /// Sets what `ssh` needs to answer a password prompt for `server` with
-/// the password typed this run.
+/// the password typed this run, and to ask about a server that is not
+/// known yet.
 pub fn askpass_env(server: &Server) -> Vec<(String, String)> {
-    let Some(pw) = password(server) else {
+    askpass_env_with(server, password(server))
+}
+
+/// [`askpass_env`] with this password.
+pub fn askpass_env_with(server: &Server, password: Option<String>) -> Vec<(String, String)> {
+    let Some(to) = server.transport() else {
         return Vec::new();
     };
+    let asks = crate::ssh_key::can_ask();
+    if password.is_none() && !asks {
+        return Vec::new();
+    }
     let Ok(exe) = std::env::current_exe() else {
         return Vec::new();
     };
@@ -567,8 +603,13 @@ pub fn askpass_env(server: &Server) -> Vec<(String, String)> {
         ),
         ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
         (ASKPASS_ENV.into(), "1".into()),
-        (SECRET_ENV.into(), pw),
     ];
+    if let Some(password) = password {
+        env.push((SECRET_ENV.into(), password));
+    }
+    if asks {
+        env.extend(crate::ssh_key::env(&to.to_string()));
+    }
     // ssh before 8.4 uses SSH_ASKPASS only with a DISPLAY
     if std::env::var_os("DISPLAY").is_none() {
         env.push(("DISPLAY".into(), ":0".into()));
@@ -624,13 +665,20 @@ pub fn command(server: &Server, remote: &str) -> Command {
     for (k, v) in askpass_env(server) {
         cmd.env(k, v);
     }
+    no_window(&mut cmd);
+    cmd
+}
+
+/// No console window shows for `cmd` on Windows.
+fn no_window(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 /// [`command`] in a WSL distro. The shell is made the first process of its
@@ -655,10 +703,51 @@ pub fn run(server: &Server, remote: &str) -> Result<String, String> {
 
 /// [`run`] with `input` on the command's standard input.
 pub fn run_input(server: &Server, remote: &str, input: Option<&[u8]>) -> Result<String, String> {
-    run_bytes(server, remote, input).map(|out| String::from_utf8_lossy(&out).into_owned())
+    run_shared(server, remote, input, false).map(|out| String::from_utf8_lossy(&out).into_owned())
 }
 
-/// [`run_input`], its output as it came (an archive, a file).
+/// [`run_input`] for a command that only reads, its output as it came. It
+/// is run once more when the connection breaks meanwhile.
+pub fn read(server: &Server, remote: &str, input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    run_shared(server, remote, input, true)
+}
+
+/// Runs `remote` over the connection all such commands to `server` share;
+/// over its own where there is none, and for a container or a distro of this
+/// computer.
+fn run_shared(
+    server: &Server,
+    remote: &str,
+    input: Option<&[u8]>,
+    reads: bool,
+) -> Result<Vec<u8>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(to) = server.transport() {
+        let given = input.unwrap_or_default();
+        if given.len() <= shared::LARGEST_INPUT {
+            if server.is_container() {
+                crate::container::info(server)?;
+            }
+            // as ssh joins the words of a command
+            let line = if server.is_container() {
+                let exec = crate::container::exec_args(server, remote, false);
+                crate::container::words(to, server.kind, &exec).join(" ")
+            } else {
+                remote.to_string()
+            };
+            if let Some(out) = shared::run(to, &line, given, reads) {
+                let out = out?;
+                return outcome(server, out.ok, out.stdout, &out.stderr);
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = reads;
+    run_bytes(server, remote, input)
+}
+
+/// [`run_input`] over a connection of its own, for what sends or gets a lot
+/// (an archive, a file); its output as it came.
 pub fn run_bytes(server: &Server, remote: &str, input: Option<&[u8]>) -> Result<Vec<u8>, String> {
     use std::process::Stdio;
     if server.is_container() {
@@ -693,29 +782,40 @@ pub fn run_bytes(server: &Server, remote: &str, input: Option<&[u8]>) -> Result<
         });
     }
     let out = child.wait_with_output().map_err(|e| format!("ssh: {e}"))?;
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        let err: Vec<String> = String::from_utf8_lossy(&out.stderr)
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with("Warning: Permanently added"))
-            .map(str::to_string)
-            .collect();
-        let err = err.join("\n");
-        // Docker's words for a container that stopped, and Podman's
-        let stopped = ["is not running", "container state improper"]
-            .iter()
-            .any(|m| err.contains(m));
-        if server.is_container() && stopped {
-            crate::container::forget(server);
-        }
-        Err(if err.is_empty() {
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        } else {
-            err
-        })
+    outcome(server, out.status.success(), out.stdout, &out.stderr)
+}
+
+/// The lines of a command's error output, without what ssh adds.
+fn said(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("Warning: Permanently added"))
+        .collect();
+    lines.join("\n")
+}
+
+/// The output of a command that went well, else what it or ssh said.
+fn outcome(server: &Server, ok: bool, stdout: Vec<u8>, stderr: &[u8]) -> Result<Vec<u8>, String> {
+    if ok {
+        return Ok(stdout);
     }
+    let mut err = said(&String::from_utf8_lossy(stderr));
+    if err.contains("Host key verification failed") {
+        err = explain(&err, "").0;
+    }
+    // Docker's words for a container that stopped, and Podman's
+    let stopped = ["is not running", "container state improper"]
+        .iter()
+        .any(|m| err.contains(m));
+    if server.is_container() && stopped {
+        crate::container::forget(server);
+    }
+    Err(if err.is_empty() {
+        String::from_utf8_lossy(&stdout).trim().to_string()
+    } else {
+        err
+    })
 }
 
 type Found = HashMap<(Server, String), Option<String>>;
@@ -723,6 +823,8 @@ static FOUND: Mutex<Option<Found>> = Mutex::new(None);
 
 /// Looks for the programs of `server` again (its container was rebuilt).
 pub fn forget(server: &Server) {
+    #[cfg(not(target_arch = "wasm32"))]
+    shared::forget(server);
     if let Some(found) = FOUND.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         found.retain(|(s, _), _| s != server);
     }

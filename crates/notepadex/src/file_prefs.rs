@@ -89,6 +89,10 @@ pub const EXTENSION_GROUPS: &[(&str, &[&str])] = &[
 pub struct State {
     /// Recent files, the most recent first.
     pub recent: Vec<PathBuf>,
+    /// When they were closed, in milliseconds since 1970: which comes back
+    /// first, a recent file or a document closed without saving
+    /// ([`crate::closed_unsaved`]).
+    closed_at: HashMap<PathBuf, u64>,
     /// Recent Folder as Workspace folders, the most recent first
     /// (crate::file_finder).
     pub folders: Vec<PathBuf>,
@@ -245,6 +249,11 @@ pub fn defaults(page: &str, d: &mut DialogState) {
         BACKUP => {
             d.set_checked("IDC_CHECK_REMEMBERSESSION", true);
             d.set_checked("IDC_BACKUPDIR_RESTORESESSION_CHECK", true);
+            d.set_checked("IDC_CHECK_KEEPCLOSED", true);
+            // the web app keeps its text in the browser
+            for id in ["IDC_MASTERPASSWORD_BUTTON", "IDC_MASTERPASSWORD_STATIC"] {
+                d.visibility.insert(id.into(), !crate::platform::IS_WEB);
+            }
             d.set_text("IDC_BACKUPDIR_RESTORESESSION_EDIT", "7");
             d.set_text("IDD_BACKUPDIR_RESTORESESSION_PATH_EDIT", snapshot_path());
             d.set_enabled("IDC_BACKUPDIR_CHECK", false);
@@ -556,6 +565,8 @@ pub fn closed(app: &mut App, path: &Path) {
     recent.retain(|p| p != path);
     recent.insert(0, path.to_path_buf());
     recent.truncate(max);
+    let now = crate::session::now_ms();
+    app.file_prefs.closed_at.insert(path.to_path_buf(), now);
     store(app);
 }
 
@@ -621,7 +632,8 @@ pub fn compact_path(path: &str, max: usize) -> String {
 /// itself or in a Recent Files submenu.
 pub fn recent_menu(app: &App, ui: &mut Ui, clicked: &mut Option<i32>) {
     let recent = &app.file_prefs.recent;
-    if recent.is_empty() {
+    let unsaved = crate::closed_unsaved::any(app);
+    if recent.is_empty() && !unsaved {
         return;
     }
     let entries = |ui: &mut Ui, clicked: &mut Option<i32>| {
@@ -633,6 +645,9 @@ pub fn recent_menu(app: &App, ui: &mut Ui, clicked: &mut Option<i32>) {
             (cmd::IDM_OPEN_ALL_RECENT_FILE, "Open All Recent Files"),
             (cmd::IDM_CLEAN_RECENT_FILE_LIST, "Empty Recent Files List"),
         ] {
+            if recent.is_empty() && id != cmd::IDM_FILE_RESTORELASTCLOSEDFILE {
+                continue;
+            }
             let mut button = egui::Button::new(text);
             if let Some(s) = app.shortcut_text.get(&id) {
                 button = button.shortcut_text(s.as_str());
@@ -640,6 +655,10 @@ pub fn recent_menu(app: &App, ui: &mut Ui, clicked: &mut Option<i32>) {
             if ui.add(button).clicked() {
                 *clicked = Some(id);
             }
+        }
+        crate::closed_unsaved::menu(app, ui, clicked);
+        if recent.is_empty() {
+            return;
         }
         ui.separator();
         for (i, path) in recent.iter().enumerate() {
@@ -661,14 +680,20 @@ pub fn recent_menu(app: &App, ui: &mut Ui, clicked: &mut Option<i32>) {
     ui.separator();
 }
 
+/// The file closed last, and when (0 when that is not known).
+pub fn last_closed(app: &App) -> Option<(PathBuf, u64)> {
+    let s = &app.file_prefs;
+    let path = s.recent.first()?.clone();
+    let at = s.closed_at.get(&path).copied().unwrap_or(0);
+    Some((path, at))
+}
+
 /// File menu commands of the recent files. Returns false for others.
 pub fn run(app: &mut App, id: i32) -> bool {
     match id {
         cmd::IDM_FILE_RESTORELASTCLOSEDFILE => {
             load(app);
-            if let Some(path) = app.file_prefs.recent.first().cloned() {
-                app.open_path(&path);
-            }
+            crate::closed_unsaved::restore_last(app);
         }
         cmd::IDM_OPEN_ALL_RECENT_FILE => {
             load(app);
@@ -729,6 +754,9 @@ pub fn history_text(s: &State) -> String {
     }
     for p in &s.recent {
         out += &format!("recent={}\n", p.display());
+        if let Some(at) = s.closed_at.get(p) {
+            out += &format!("closed={at} {}\n", p.display());
+        }
     }
     for f in &s.folders {
         out += &format!("folder={}\n", f.display());
@@ -752,6 +780,13 @@ pub fn parse_history(text: &str, s: &mut State) {
         match line.split_once('=') {
             Some(("lastdir", v)) if !v.is_empty() => s.last_dir = Some(path(v)),
             Some(("recent", v)) if !v.is_empty() => add(&mut s.recent, v),
+            Some(("closed", v)) => {
+                if let Some((at, p)) = v.split_once(' ') {
+                    if let Ok(at) = at.parse() {
+                        s.closed_at.insert(path(p), at);
+                    }
+                }
+            }
             Some(("folder", v)) if !v.is_empty() => add(&mut s.folders, v),
             Some(("assoc", v)) if !v.is_empty() => s.registered.push(v.to_string()),
             _ => {}
@@ -1274,6 +1309,20 @@ mod tests {
             s.recent,
             [PathBuf::from(r"C:\x\a"), PathBuf::from(r"C:\x\b")]
         );
+    }
+
+    #[test]
+    fn history_of_older_versions() {
+        let mut s = State::default();
+        let text = concat!(
+            "recent=\\\\?\\C:\\notes\\a.drawio\n",
+            "closed=5 \\\\?\\C:\\notes\\a.drawio\n",
+            "folder=\\\\?\\UNC\\srv\\share\n"
+        );
+        parse_history(text, &mut s);
+        assert_eq!(s.recent, [Path::new(r"C:\notes\a.drawio")]);
+        assert_eq!(s.closed_at.get(&s.recent[0]), Some(&5));
+        assert_eq!(s.folders, [Path::new(r"\\srv\share")]);
     }
 
     #[test]
