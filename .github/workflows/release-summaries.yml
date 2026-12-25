@@ -28,6 +28,8 @@ permissions:
 jobs:
   publish:
     name: Publish summaries
+    # Fork: its summaries and its website are upstream's.
+    if: github.repository == 'iairu/notepadex'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -64,7 +66,7 @@ jobs:
   website:
     name: Publish notepadex.com
     needs: publish
-    if: always()
+    if: always() && github.repository == 'iairu/notepadex'
     permissions:
       contents: write
     uses: ./.github/workflows/website.yml
