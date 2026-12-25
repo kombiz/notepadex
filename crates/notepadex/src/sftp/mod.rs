@@ -165,10 +165,11 @@ fn url_in(path: &Path) -> Option<(Server, String)> {
 }
 
 /// The path the document of `path` has, a path that [`intercept_open`] took:
-/// for a URL that of its local copy.
+/// that of the local copy [`conn::download`] writes, for a URL and for a copy
+/// that came by another name of its folder.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn document_path(path: &Path) -> PathBuf {
-    match url_in(path) {
+    match url_in(path).or_else(|| remote_file(path)) {
         Some((server, remote)) => local_path(&cache_root(), &server, &remote),
         None => path.to_path_buf(),
     }

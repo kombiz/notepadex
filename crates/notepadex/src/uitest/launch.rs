@@ -146,5 +146,11 @@ fn switches_for_a_file_on_a_server() {
         launch(&mut ui, &url.replace("a.txt", "b.txt"), &["-n3"]);
         assert_eq!(ui.app().sftp.opening[&later].len(), 1);
         assert_eq!(ui.app().tab().doc.sel.caret, 6);
+
+        // so do those of a copy that is gone, by the folder's other name
+        let root = nex_core::ssh::cache_root();
+        let gone = crate::sftp::local_path(&root, &server, "/home/me/b.txt");
+        launch(&mut ui, &gone.to_string_lossy(), &["-ro"]);
+        assert_eq!(ui.app().sftp.opening[&later].len(), 2);
     });
 }
