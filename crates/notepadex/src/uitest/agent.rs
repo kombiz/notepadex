@@ -90,6 +90,8 @@ fn wait(ui: &mut Ui, text: &str) {
 }
 
 fn press(ui: &mut Ui, label: &str) {
+    // the panel scrolls to its end a frame after something came in
+    ui.settle();
     let at = ui
         .seen()
         .into_iter()
