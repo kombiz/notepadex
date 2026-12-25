@@ -828,6 +828,12 @@ pub fn palette_extras() -> Vec<crate::palette::Entry> {
         label: format!("View: {}", crate::markdown::TITLE),
         action: Action::Command(crate::markdown::CMD_MARKDOWN_PREVIEW),
     });
+    for (title, id) in crate::markdown::EDITS {
+        out.push(Entry {
+            label: format!("Edit: {title}"),
+            action: Action::Command(id),
+        });
+    }
     for (label, id) in crate::wiki::palette_entries()
         .into_iter()
         .chain(crate::note_props::palette_entries())
@@ -5394,6 +5400,12 @@ impl App {
                 ui.separator();
             }
             commands.extend(crate::context_menu::show(ui, entries, &enabled));
+            ui.separator();
+            for (title, id) in crate::markdown::EDITS {
+                if ui.button(title).clicked() {
+                    commands.push(id);
+                }
+            }
             if !plugin_entries.is_empty() {
                 ui.separator();
                 for (id, title, on) in &plugin_entries {

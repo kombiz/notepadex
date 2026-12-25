@@ -462,6 +462,11 @@ struct Reader {
 /// them.
 fn title_block(e: &El) -> Option<Meta> {
     let mut meta = Meta::default();
+    // text beside them: it is not only a title
+    let beside = |n: &Node| matches!(n, Node::Text(t) if !t.trim().is_empty());
+    if e.children.iter().any(beside) {
+        return None;
+    }
     for c in e.els() {
         let text = c.text().split_whitespace().collect::<Vec<_>>().join(" ");
         if c.name == "h1" && c.has_class("title") {

@@ -118,6 +118,7 @@ mod offline;
 mod panes;
 mod pdf;
 mod plugin_popups;
+mod preview;
 mod profiler;
 mod project;
 mod python_env;

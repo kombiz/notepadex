@@ -444,6 +444,20 @@ impl Rows<'_> {
         }
     }
 
+    /// How many rows more than its text a large heading takes
+    /// ([`Blocks::tall`]): room for all of its rows at their size. As many
+    /// in all when its source is shown, so that the text under it stays.
+    pub fn extra(&self, line: usize, text: &str, width: Option<usize>, tab: usize) -> usize {
+        let shown = composed(self.blocks, line, text, width, self.char_em, tab);
+        let Render::Line(l) = &shown.show else {
+            return 1;
+        };
+        let rows = 1 + l.chars.iter().filter(|c| c.c == '\n').count();
+        let room = (rows as f32 * heading_scale(l.heading) - 0.01).ceil() as usize;
+        let now = 1 + self.breaks(line, text, width, tab).0.len();
+        room.saturating_sub(now)
+    }
+
     /// Where line `text` breaks, in chars of it, and the columns its rows
     /// after the first start at.
     pub fn breaks(
@@ -468,8 +482,9 @@ impl Rows<'_> {
             let b = crate::wrap::breaks_indented(text, width, hang, tab);
             return (b, hang);
         }
-        // a line that fits is one row, however it is drawn
-        let short = text.len() <= width * 2 / 3 || text.len() < 24;
+        // a line that fits is one row, however it is drawn (not a heading,
+        // which is larger)
+        let short = (text.len() <= width * 2 / 3 || text.len() < 24) && !self.blocks.is_tall(line);
         if kind != Kind::TableHeader && kind != Kind::TableRow && short {
             return (Vec::new(), 0);
         }

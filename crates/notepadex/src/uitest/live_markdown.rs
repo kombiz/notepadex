@@ -169,3 +169,35 @@ fn clicks_land_where_the_text_is() {
         assert_eq!(doc.line_of(doc.sel.caret), 10);
     });
 }
+
+/// A title that needs more than one row has room for each at its size.
+#[test]
+fn a_long_title_has_room() {
+    super::isolated("live_markdown::a_long_title_has_room", || {
+        let mut ui = open(false, "title.md", "");
+        ui.app().settings.word_wrap = true;
+        ui.settle();
+        let wide = ui.app().tab().view.wrap_cols.expect("it wraps");
+        let rows = |ui: &mut Ui, title: &str| {
+            put(ui, &format!("|first\n\n# {title}\n\nlast"));
+            let tab = ui.app().tab();
+            let lay = tab.view.layout(&tab.doc, 4);
+            lay.row_of_line(3) - lay.row_of_line(2)
+        };
+        assert_eq!(rows(&mut ui, "Short"), 2);
+        // a little too long for one row at its size, though not for the text
+        let words = |n: usize| "word ".repeat(n / 5).trim_end().to_string();
+        assert_eq!(rows(&mut ui, &words(wide * 13 / 20)), 4);
+        assert_eq!(rows(&mut ui, &words(wide)), 4);
+        assert_eq!(rows(&mut ui, &words(wide * 3 / 2)), 6);
+        // its source is shown, and what is under it stays where it was
+        let end = ui.app().doc().line_end(2);
+        ui.app().doc().set_caret(end, false);
+        ui.settle();
+        let tab = ui.app().tab();
+        let lay = tab.view.layout(&tab.doc, 4);
+        assert_eq!(lay.row_of_line(3) - lay.row_of_line(2), 6);
+        rows(&mut ui, &words(wide * 13 / 20));
+        ui.shot("title");
+    });
+}
