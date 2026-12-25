@@ -763,11 +763,20 @@ fn open_tabs(
         if !replace {
             if let Some(name) = &t.name {
                 let path = nex_core::fs::plain(name.into());
-                if let Some(tab) = app
-                    .tabs
-                    .iter()
-                    .find(|x| x.doc.path.as_deref() == Some(&path) && !x.split.shadow)
-                {
+                // a tab has the file's real name, the session maybe another
+                // one (through a link, a short name of Windows); a server or
+                // a slow disk is not asked for it
+                let at_hand = crate::netpath::verdict(name, false) == crate::netpath::Verdict::Load
+                    && !is_late(Path::new(name));
+                let real = (at_hand
+                    .then(|| nex_core::fs::canonicalize(&path).ok())
+                    .flatten())
+                .map(|p| nex_core::wsl::normalize(&p));
+                let open = |path: &Path| {
+                    (app.tabs.iter())
+                        .find(|x| x.doc.path.as_deref() == Some(path) && !x.split.shadow)
+                };
+                if let Some(tab) = open(&path).or_else(|| open(real.as_deref()?)) {
                     reused.push((k, tab.id));
                     continue;
                 }
