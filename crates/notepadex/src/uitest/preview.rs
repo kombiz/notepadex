@@ -128,9 +128,9 @@ fn any_text_is_shown() {
             let title = |s: &super::driver::Seen| s.value == "Title" || s.label == "Title";
             assert!(ui.seen().iter().any(title), "{name:?}");
             // all of it is copied; as text it is the Markdown
-            let copy = ui.seen().into_iter();
+            let mut all = ui.seen().into_iter();
             // (the toolbar has one too)
-            let copy = copy.filter(|s| s.label == "Copy").next_back();
+            let copy = all.rfind(|s| s.label == "Copy");
             ui.click_at(copy.unwrap().rect.center());
             assert_eq!(ui.clipboard, "# Title\n\nSome words.\n", "{name:?}");
         }

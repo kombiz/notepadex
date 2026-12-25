@@ -1608,6 +1608,8 @@ impl CommonMarkViewerInternal {
             {
                 func(ui, block.content);
             } else {
+                // NotepadEX: no warning without `regex`
+                #[cfg_attr(not(feature = "regex"), allow(unused_variables))]
                 let (scrolled, match_ys) = block.end(
                     ui,
                     cache,

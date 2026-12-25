@@ -766,9 +766,16 @@ impl ViewState {
                         anew.push((x.unwrap_or(c0), y.unwrap_or(c1)));
                     }
                     anew.extend(l.stale.take());
-                    // (a heading takes a row more than its text)
+                    // (a heading takes more rows than its text)
+                    let rows = crate::live_markdown::Rows {
+                        blocks: &l.blocks,
+                        raw: &raw,
+                        char_em: l.char_em,
+                    };
                     for &line in l.blocks.tall() {
-                        *notes.entry(line).or_default() += 1;
+                        let text = doc.line_text(line);
+                        *notes.entry(line).or_default() +=
+                            rows.extra(line, &text, self.wrap_cols, tab);
                     }
                     l.laid_raw = raw.clone();
                     (l.blocks.clone(), l.char_em, raw, anew)
@@ -3647,6 +3654,17 @@ fn show_editor(
                         continue;
                     }
                     let live = &live.show;
+                    let live_extra = match (&live_blocks, &view.live_md) {
+                        (Some(blocks), Some(l)) if blocks.is_tall(line) => {
+                            let rows = crate::live_markdown::Rows {
+                                blocks,
+                                raw: &live_raw,
+                                char_em: l.char_em,
+                            };
+                            rows.extra(line, &text, view.wrap_cols, tab)
+                        }
+                        _ => 0,
+                    };
                     let line_marks: Vec<(usize, usize, Color32)> = match live {
                         Render::Line(_) if seg == first_seg => marks
                             .iter()
@@ -3660,7 +3678,7 @@ fn show_editor(
                         origin,
                         x: origin.x + text_left,
                         y: origin.y + line_row as f32 * row_h,
-                        rows: segs + live_blocks.as_ref().is_some_and(|b| b.is_tall(line)) as usize,
+                        rows: segs + live_extra,
                         row_h,
                         char_w,
                         font,
