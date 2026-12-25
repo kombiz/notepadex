@@ -73,9 +73,11 @@ pub fn addresses(text: &str) -> Vec<(&str, bool)> {
             .unwrap_or(rest.len());
         let mut address = &rest[..end];
         // what ends the sentence around it is not part of it
+        let count = |c| address.matches(c).count() as isize;
+        let mut closed = count(')') - count('(');
         while let Some(last) = address.chars().next_back() {
-            let open = address.matches('(').count() < address.matches(')').count();
-            if ".,;:!?'*_".contains(last) || last == ')' && open {
+            if ".,;:!?'*_".contains(last) || last == ')' && closed > 0 {
+                closed -= isize::from(last == ')');
                 address = &address[..address.len() - last.len_utf8()];
             } else {
                 break;

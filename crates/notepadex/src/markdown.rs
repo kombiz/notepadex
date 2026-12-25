@@ -29,14 +29,17 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) {
         app.panels.toggle(crate::panels::Panel::MarkdownPreview);
         return;
     }
-    if app.tab().view.read_only {
-        app.notify(ctx, "The document is read-only");
+    if let Some(why) = not_editable(app) {
+        app.notify(ctx, why);
         return;
     }
     if id == CMD_PASTE {
-        app.markdown.pasting = true;
-        app.special_paste = Some(true);
-        crate::platform::request_special_paste(ctx, true);
+        // (the web app's clipboard answers later: one at a time)
+        if app.special_paste.is_none() {
+            app.markdown.pasting = Some(Target::of(app));
+            app.special_paste = Some(true);
+            crate::platform::request_special_paste(ctx, true);
+        }
         return;
     }
     let doc = &mut app.tab().doc;
@@ -51,6 +54,8 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) {
         doc.replace_range(from, to, &from_html(&text));
         app.tab().view.reveal_caret = true;
     }
+    // (the menu had the keyboard)
+    app.tab().view.focus = true;
     if !part {
         // the colours, keys and live editing of a file named .md
         let index = app.active.min(app.tabs.len() - 1);
@@ -71,33 +76,110 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) {
     );
 }
 
-/// The clipboard's formatted text is there: as Markdown, if that was asked
-/// for ([`CMD_PASTE`]). Without any, its plain text is pasted.
-pub fn pasted(app: &mut App, ctx: &egui::Context, html: Option<String>) -> Option<String> {
-    if !std::mem::take(&mut app.markdown.pasting) {
-        return html;
+/// Whether tab `index` shows its text, and not the pages, picture, bytes or
+/// board that it stands for.
+fn shows_text(app: &App, index: usize) -> bool {
+    !(app.tabs[index].doc.is_outside()
+        || crate::pdf_view::shows(app, index)
+        || crate::image_view::shows(app, index)
+        || crate::hex_view::shows(app, index)
+        || crate::huge_view::shows(app, index)
+        || crate::canvas::shows(app, index)
+        || crate::diagram::shows(app, index)
+        || crate::umlet::shows(app, index)
+        || crate::kanban::shows(app, index)
+        || crate::log_viewer::shows(app, index)
+        || crate::help::shows(app, index)
+        || crate::merge::shows(app, index)
+        || crate::folder_compare::shows(app, index))
+}
+
+/// Why Convert and Paste cannot change the document in front.
+fn not_editable(app: &mut App) -> Option<&'static str> {
+    let index = app.active.min(app.tabs.len() - 1);
+    if !shows_text(app, index) {
+        return Some("There is no text to edit here");
     }
-    if html.is_none() {
+    let tab = app.tab();
+    if tab.view.read_only {
+        return Some("The document is read-only");
+    }
+    let several = tab.doc.has_multiple() || tab.view.rect.is_some();
+    several.then_some("Select one part of the text, not several")
+}
+
+/// The place a paste was asked for.
+#[derive(Clone, Copy, PartialEq)]
+struct Target {
+    tab: u64,
+    lineage: u64,
+    revision: u64,
+    sel: nex_core::Selection,
+}
+
+impl Target {
+    fn of(app: &mut App) -> Target {
+        let tab = app.tab();
+        Target {
+            tab: tab.id,
+            lineage: tab.doc.lineage(),
+            revision: tab.doc.revision(),
+            sel: tab.doc.sel,
+        }
+    }
+}
+
+/// The clipboard's HTML is there. False when it was not asked for as
+/// Markdown ([`CMD_PASTE`]); else it is pasted, where that was asked for.
+/// Without any HTML the plain text is pasted as always.
+pub fn pasted(app: &mut App, ctx: &egui::Context, html: Option<&str>) -> bool {
+    let Some(target) = app.markdown.pasting.take() else {
+        return false;
+    };
+    if Target::of(app) != target {
+        app.notify(ctx, "Not pasted: the document in front changed meanwhile");
+    } else if let Some(why) = not_editable(app) {
+        app.notify(ctx, why);
+    } else if let Some(html) = html {
+        let text = from_html(html);
+        let tab = app.tab();
+        let sel = tab.doc.sel;
+        tab.doc
+            .replace_range(sel.start(), sel.end(), text.trim_end());
+        tab.view.reveal_caret = true;
+        tab.view.focus = true;
+    } else {
         app.tab().view.focus = true;
         crate::editor::request_paste(ctx);
-        return Some(String::new());
     }
-    html.map(|h| from_html(&h).trim_end().to_string())
+    true
 }
 
 /// Whether `text` begins like a web page, or a part of one. (Not XML of
 /// another kind.)
 fn looks_like_html(text: &str) -> bool {
-    let head: String = text.trim_start().chars().take(200).collect();
-    let Some(tag) = head.strip_prefix('<') else {
+    let mut rest = text.trim_start();
+    while let Some(comment) = rest.strip_prefix("<!--") {
+        let Some((_, after)) = comment.split_once("-->") else {
+            return false;
+        };
+        rest = after.trim_start();
+    }
+    let page = "<!doctype html";
+    if rest
+        .get(..page.len())
+        .is_some_and(|h| h.eq_ignore_ascii_case(page))
+    {
+        return true;
+    }
+    let Some(tag) = rest.strip_prefix('<') else {
         return false;
     };
-    let name: String = tag
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric())
-        .collect();
-    let page = head.to_ascii_lowercase().starts_with("<!doctype html");
-    page || [
+    // (`p:item` and `p-item` are no `p`)
+    let Some(end) = tag.find(|c: char| c.is_whitespace() || c == '>' || c == '/') else {
+        return false;
+    };
+    [
         "html",
         "head",
         "body",
@@ -133,18 +215,25 @@ fn looks_like_html(text: &str) -> bool {
         "main",
         "font",
     ]
-    .contains(&name.to_ascii_lowercase().as_str())
+    .iter()
+    .any(|name| tag[..end].eq_ignore_ascii_case(name))
 }
 
 /// HTML as Markdown, without what only a file has: a title beside the text,
-/// and pictures inside it.
+/// and pictures inside it. The white space around it stays.
 fn from_html(html: &str) -> String {
     let convert = || {
         let mut import = nex_convert::html::read_file(html.as_bytes());
         import.document.meta = Default::default();
         import.to_markdown(&|_| String::new())
     };
-    deep(convert).unwrap_or_else(|| html.to_string())
+    let Some(text) = deep(convert) else {
+        return html.to_string();
+    };
+    let inner = html.trim();
+    let from = html.len() - html.trim_start().len();
+    let (before, after) = (&html[..from], &html[from + inner.len()..]);
+    format!("{before}{}{after}", text.trim())
 }
 
 /// `work` with a stack for lists and quotes that lie deep in each other.
@@ -172,7 +261,7 @@ const LINE_HEIGHT: f32 = 1.5;
 pub struct Preview {
     cache: egui_commonmark::CommonMarkCache,
     /// The formatted text of the clipboard was asked for, as Markdown.
-    pasting: bool,
+    pasting: Option<Target>,
 }
 
 /// Whether tab `index` holds Markdown: by its extension, or its language
@@ -264,15 +353,25 @@ fn preview_ui(app: &mut App, ui: &mut Ui) {
         return;
     }
     // any text can be looked at, also one that has no file yet
+    let markdown = is_markdown(app, index);
     let doc = &app.tabs[index].doc;
-    if doc.is_outside() || !is_markdown(app, index) && doc.len_bytes() > MOST_OF_OTHERS {
+    let problem = if doc.is_outside() || !markdown && !shows_text(app, index) {
+        Some("This tab has no text to show as Markdown.")
+    } else if !markdown && doc.len_bytes() > MOST_OF_OTHERS {
+        Some("This file is too large to be shown as Markdown.")
+    } else {
+        None
+    };
+    if let Some(problem) = problem {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.label("This file is too large to be shown as Markdown.");
+            ui.label(problem);
         });
         return;
     }
+    // a box is ticked in a Markdown document only: another one is looked at
+    let writes = markdown && !app.tabs[index].view.read_only;
     let text = app.tabs[index].doc.text();
     bar(app, ui, &text);
     let id = egui::Id::unique(("markdown_preview", app.tabs[index].id));
@@ -291,7 +390,10 @@ fn preview_ui(app: &mut App, ui: &mut Ui) {
             .sum()
     });
     // a recording is a block of its own, which shows its player
-    let (body, sounds) = with_players(&text[body_at..]);
+    let (body, sounds) = match markdown {
+        true => with_players(&text[body_at..]),
+        false => (text[body_at..].to_string(), Vec::new()),
+    };
     let mut text_mut = body.clone();
     let players = std::rc::Rc::new(Players::new(app, index, &base));
     let queries = std::rc::Rc::new(crate::note_query::ui::Blocks::new(app, index));
@@ -373,7 +475,7 @@ fn preview_ui(app: &mut App, ui: &mut Ui) {
                     let sound = move |ui: &mut Ui, src: String| shown.show(ui, src.trim());
                     let (dataview, query, base_block) =
                         (block("dataview"), block("query"), block("base"));
-                    egui_commonmark::CommonMarkViewer::new()
+                    let viewer = egui_commonmark::CommonMarkViewer::new()
                         .default_implicit_uri_scheme(base.clone())
                         .max_image_width(Some(ui.available_width().max(16.0) as usize))
                         .render_math_fn(Some(&math))
@@ -384,18 +486,25 @@ fn preview_ui(app: &mut App, ui: &mut Ui) {
                         .render_codeblock_fn("dataview", Some(&dataview))
                         .render_codeblock_fn("query", Some(&query))
                         .render_codeblock_fn("base", Some(&base_block))
-                        .render_html_fn(Some(&html))
-                        .show_mut(ui, &mut app.markdown.cache, &mut text_mut);
+                        .render_html_fn(Some(&html));
+                    let cache = &mut app.markdown.cache;
+                    if writes {
+                        viewer.show_mut(ui, cache, &mut text_mut);
+                    } else {
+                        viewer.show(ui, cache, &text_mut);
+                    }
                 });
         });
     let ctx = ui.ctx().clone();
     players.finish(app, &ctx);
+    // (compared before the recordings are put back, which is no edit)
+    let edited = text_mut != body;
     let text_mut = if sounds.is_empty() {
         text_mut
     } else {
         without_players(&text_mut, &sounds)
     };
-    if text_mut != text[body_at..] {
+    if edited {
         let doc = &mut app.tabs[index].doc;
         // a task box: with its repeat and dates
         if let Some(line) = crate::todo::ticked_line(&text, &text_mut) {
@@ -665,11 +774,22 @@ mod tests {
             <p dir=\"ltr\"><span style=\"font-weight:400\">A </span>\
             <span style=\"font-weight:700\">bold</span><span style=\"font-weight:400\"> word</span></p></b>";
         assert!(super::looks_like_html(docs));
-        assert_eq!(
-            super::from_html(docs).trim_end(),
-            "## Head\n\nA **bold** word"
-        );
+        assert_eq!(super::from_html(docs), "## Head\n\nA **bold** word");
+        // a part of a line stays one, and what is around it
+        assert_eq!(super::from_html("<b>two</b>"), "**two**");
+        assert_eq!(super::from_html(" <p>x</p>\n\n"), " x\n\n");
+        for html in [
+            "<!-- a --> <p>x</p>",
+            "<!DOCTYPE HTML>",
+            "<br/>",
+            "<P class='a'>x",
+        ] {
+            assert!(super::looks_like_html(html), "{html}");
+        }
         for other in [
+            "<p:item xmlns:p=\"urn:test\">keep</p:item>",
+            "<a-b>x</a-b>",
+            "<!-- never closed <p>x</p>",
             "plain",
             "a < b",
             "<note><to>x</to></note>",
@@ -677,6 +797,27 @@ mod tests {
         ] {
             assert!(!super::looks_like_html(other), "{other}");
         }
+    }
+
+    /// (The library's own tests are not run here.)
+    #[test]
+    fn web_addresses_in_text() {
+        let found = |text: &str| -> Vec<String> {
+            let pieces = egui_commonmark::addresses(text);
+            assert_eq!(pieces.iter().map(|p| p.0).collect::<String>(), text);
+            let links = pieces.iter().filter(|p| p.1);
+            links.map(|p| p.0.to_string()).collect()
+        };
+        assert_eq!(
+            found("é (https://a.b/c_(d)), http://x.y/ñ. xhttp://no"),
+            ["https://a.b/c_(d)", "http://x.y/ñ"]
+        );
+        assert!(found("https:// http http:// é").is_empty());
+        // a long end is read once
+        let began = std::time::Instant::now();
+        let long = format!("http://a.b{}", ".)".repeat(100_000));
+        assert_eq!(found(&long), ["http://a.b"]);
+        assert!(began.elapsed().as_secs() < 5);
     }
 
     #[test]

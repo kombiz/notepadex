@@ -164,3 +164,80 @@ fn text_is_converted() {
         }
     });
 }
+
+/// Looking at a document changes nothing in it.
+#[test]
+fn looking_changes_nothing() {
+    isolated("preview::looking_changes_nothing", || {
+        // text that looks like what the preview makes of a recording, and a
+        // box in files that are not to be changed
+        let fence = "```nex-recording\nkeep this\n```\n![](a.ogg)\n\n- [ ] box\n";
+        for (name, read_only) in [("notes.txt", false), ("notes.md", true)] {
+            let mut ui = open(false, Some(name), fence);
+            ui.app().tab().view.read_only = read_only;
+            ui.settle();
+            let boxes = ui.seen().into_iter();
+            let boxes: Vec<_> = boxes
+                .filter(|s| s.role == egui::Role::CheckBox && s.rect.left() > 800.0)
+                .collect();
+            for b in &boxes {
+                ui.click_at(b.rect.center());
+            }
+            let row = ui.seen().into_iter().find(|s| s.value == "box");
+            let row = row.expect("the text of the box").rect;
+            ui.click_at(egui::pos2(row.left() - 12.0, row.center().y));
+            assert_eq!(ui.text(), fence, "{name}");
+            assert!(!ui.app().doc().is_dirty(), "{name}");
+        }
+        // one that may be ticked, beside a recording
+        let mut ui = open(false, Some("tasks.md"), "![](a.ogg)\n\n- [ ] box\n");
+        let row = ui.seen().into_iter().find(|s| s.value == "box");
+        let row = row.expect("the text of the box").rect;
+        ui.click_at(egui::pos2(row.left() - 12.0, row.center().y));
+        assert_eq!(ui.text(), "![](a.ogg)\n\n- [x] box\n");
+    });
+}
+
+/// Convert and Paste as Markdown change the selected text, and only that.
+#[test]
+fn only_the_selection_changes() {
+    use crate::markdown::{CMD_CONVERT, CMD_PASTE};
+    isolated("preview::only_the_selection_changes", || {
+        let text = "one <b>two</b> three";
+        let mut ui = open(false, None, text);
+        let ctx = ui.h.ctx.clone();
+        let run = |ui: &mut Ui, id, sel: &[(usize, usize)]| {
+            let mut all = sel.iter().map(|s| nex_core::Selection {
+                anchor: s.0,
+                caret: s.1,
+            });
+            let main = all.next().unwrap();
+            ui.app().doc().set_selections(main, all.collect());
+            ui.app().run_command(&ctx, id);
+            ui.settle();
+        };
+        run(&mut ui, CMD_CONVERT, &[(4, 14)]);
+        assert_eq!(ui.text(), "one **two** three");
+        ui.app().doc().undo();
+        // several parts: neither the first alone, nor all of the document
+        for id in [CMD_CONVERT, CMD_PASTE] {
+            run(&mut ui, id, &[(0, 0), (4, 14)]);
+            assert_eq!(ui.text(), text);
+        }
+        // no formatted text on the clipboard: its plain text, in one step
+        ui.clipboard = "new".into();
+        run(&mut ui, CMD_PASTE, &[(0, 3)]);
+        assert_eq!(ui.text(), "new <b>two</b> three");
+        ui.app().doc().undo();
+        assert_eq!(ui.text(), text);
+        // the clipboard answers late: another document is in front by then
+        run(&mut ui, CMD_PASTE, &[(0, 3)]);
+        ui.app().doc().undo();
+        ui.app().run_command(&ctx, CMD_PASTE);
+        ui.app().new_document();
+        ui.app().doc().insert("other");
+        let html = Some("<p>late</p>");
+        assert!(crate::markdown::pasted(ui.app(), &ctx, html));
+        assert_eq!(ui.text(), "other");
+    });
+}

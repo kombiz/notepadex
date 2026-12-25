@@ -76,6 +76,9 @@ mod parsers;
 
 pub use egui_commonmark_backend::alerts::{Alert, AlertBundle};
 pub use egui_commonmark_backend::misc::CommonMarkCache;
+// NotepadEX: for its tests
+#[doc(hidden)]
+pub use egui_commonmark_backend::elements::addresses;
 #[cfg(feature = "regex")]
 pub use egui_commonmark_backend::misc::SearchOptions;
 pub use egui_commonmark_backend::{RenderCodeBlockFn, RenderHtmlFn, RenderMathFn};
