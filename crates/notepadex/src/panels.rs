@@ -47,6 +47,8 @@ pub enum Panel {
     Semantic,
     /// Beyond Notepad++: Run > Tests > Test Explorer.
     Tests,
+    /// Beyond Notepad++: Run > Profiler (crate::profiler).
+    Profiler,
     /// Beyond Notepad++: NPP Plug-Ins > Lua Scripts > Show Script Console.
     ScriptConsole,
     /// Beyond Notepad++: the calls or types around a symbol
@@ -60,6 +62,9 @@ pub enum Panel {
     /// Beyond Notepad++: File > Collaborate > Shared Project
     /// (crate::collab).
     SharedProject,
+    /// Beyond Notepad++: View > Agent Panel, when it is grouped with the
+    /// other panels (crate::agent).
+    Agent,
     /// Beyond Notepad++: a panel of a NotepadEX plugin, by number
     /// (crate::nexplugins).
     Plugin(u16),
@@ -93,10 +98,12 @@ impl Panel {
             Panel::Database => crate::database::TITLE,
             Panel::Semantic => crate::semantic::TITLE,
             Panel::Tests => crate::test_explorer::TITLE,
+            Panel::Profiler => crate::profiler::TITLE,
             Panel::ScriptConsole => crate::scripts::TITLE,
             Panel::Hierarchy => "Hierarchy",
             Panel::Http => crate::http_client::PANEL_TITLE,
             Panel::Help => crate::help::TITLE,
+            Panel::Agent => crate::agent::TITLE,
             Panel::SharedProject => crate::collab::PANEL_TITLE,
             Panel::Plugin(n) => crate::nexplugins::panel_def(n).map_or("Plugin", |d| &d.title),
             Panel::Npp(n) => crate::npp::panels::def(n).map_or("Plugin", |d| &d.name),
@@ -125,10 +132,12 @@ impl Panel {
             Panel::Database => crate::database::CMD_DATABASE,
             Panel::Semantic => crate::semantic::CMD_SEMANTIC,
             Panel::Tests => crate::test_explorer::CMD_TEST_EXPLORER,
+            Panel::Profiler => crate::profiler::CMD_PANEL,
             Panel::ScriptConsole => crate::scripts::CMD_CONSOLE,
             Panel::Hierarchy => crate::lsp::CMD_LSP_HIERARCHY,
             Panel::Http => crate::http_client::CMD_PANEL,
             Panel::Help => crate::help::CMD_PANEL,
+            Panel::Agent => crate::agent::CMD_AGENT_PANEL,
             Panel::SharedProject => crate::collab::CMD_PANEL,
             Panel::Plugin(n) => crate::nexplugins::panel_command(n),
             // its plugin opens it, with a command of its own
@@ -160,11 +169,13 @@ impl Panel {
             Panel::Database,
             Panel::Semantic,
             Panel::Tests,
+            Panel::Profiler,
             Panel::ScriptConsole,
             Panel::Hierarchy,
             Panel::Http,
             Panel::Help,
             Panel::SharedProject,
+            Panel::Agent,
         ]
         .into_iter()
         .find(|p| p.command() == id)
@@ -197,7 +208,7 @@ impl Panel {
             Place::Left
         } else if matches!(
             self,
-            Panel::TableView | Panel::Database | Panel::ScriptConsole
+            Panel::TableView | Panel::Database | Panel::ScriptConsole | Panel::Profiler
         ) {
             // wide rather than tall
             Place::Bottom
@@ -581,7 +592,7 @@ impl App {
                 (_, Panel::Npp(_)) => self.npp.docking.size(side.index()),
                 (Place::Top | Place::Bottom, Panel::TableView | Panel::Http | Panel::Help) => 280.0,
                 (_, Panel::TableView) => 420.0,
-                (Place::Top | Place::Bottom, Panel::Database) => 320.0,
+                (Place::Top | Place::Bottom, Panel::Database | Panel::Profiler) => 320.0,
                 (_, Panel::Database) => 460.0,
                 (Place::Top | Place::Bottom, _) => 200.0,
                 (_, Panel::DocumentMap) => 140.0,
@@ -590,6 +601,7 @@ impl App {
                 (_, Panel::MarkdownPreview | Panel::Http | Panel::Help) => 420.0,
                 (_, Panel::Git) => 260.0,
                 (_, Panel::GitHub) => 460.0,
+                (_, Panel::Agent) => 380.0,
                 (_, Panel::Tests) => 320.0,
                 (_, Panel::FolderAsWorkspace | Panel::SharedProject) => 250.0,
                 _ => 220.0,
@@ -740,10 +752,12 @@ impl App {
                 Panel::Database => crate::database::panel_ui(self, ui),
                 Panel::Semantic => crate::semantic::panel_ui(self, ui),
                 Panel::Tests => crate::test_explorer::panel_ui(self, ui),
+                Panel::Profiler => crate::profiler::panel_ui(self, ui),
                 Panel::ScriptConsole => crate::scripts::panel_ui(self, ui),
                 Panel::Hierarchy => crate::hierarchy::panel_ui(self, ui),
                 Panel::Http => crate::http_panel::panel_ui(self, ui),
                 Panel::Help => crate::help::panel_ui(self, ui),
+                Panel::Agent => crate::agent::panel_ui(self, ui),
                 Panel::SharedProject => crate::collab::panel_ui(self, ui),
                 Panel::Plugin(_) => crate::nexplugins::panel_ui(self, ui, shown),
                 Panel::Npp(n) => crate::npp::panel_ui(self, ui, n),

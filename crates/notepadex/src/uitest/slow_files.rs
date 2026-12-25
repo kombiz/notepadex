@@ -169,6 +169,7 @@ fn reloaded() {
             .insert("IDC_COMBO_FILEUPDATECHOICE".into(), 2);
         ui.frame();
         std::fs::write(&file, "once more").unwrap();
+        let slow_too = slow.clone();
         set_slow(Some(slow));
         assert!(crate::file_watch::reload(ui.app(), 0, false));
         ui.app().tab().doc.insert("mine ");
@@ -177,6 +178,28 @@ fn reloaded() {
         assert_eq!(ui.text(), "mine changed");
         let yes = ui.seen().into_iter().find(|s| s.label == "Yes");
         ui.click_at(yes.unwrap().rect.center());
+        wait(&mut ui, "the text on disk", |ui| ui.text() == "once more");
+
+        // the same after Reload from Disk: nothing changed the file
+        let yes = |ui: &mut Ui| {
+            let yes = ui.seen().into_iter().find(|s| s.label == "Yes");
+            ui.click_at(yes.expect("a question").rect.center());
+        };
+        let asks = |ui: &Ui| {
+            let says = |text: &String| text.contains("Are you sure");
+            ui.seen().iter().any(|s| says(&s.label) || says(&s.value))
+        };
+        ui.app().tab().doc.insert("mine ");
+        set_slow(Some(slow_too));
+        crate::file_watch::reload_asked(ui.app(), 0);
+        ui.settle();
+        assert!(asks(&ui));
+        yes(&mut ui);
+        ui.app().tab().doc.insert("too ");
+        set_slow(None);
+        wait(&mut ui, "the question", |ui| sees(ui, "Yes"));
+        assert!(asks(&ui), "another program is blamed");
+        yes(&mut ui);
         wait(&mut ui, "the text on disk", |ui| ui.text() == "once more");
     });
 }

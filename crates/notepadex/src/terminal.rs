@@ -7,6 +7,7 @@
 //!
 //! * [`desktop`]: the panel, its tabs, panes and commands
 //! * [`view`]: one terminal: its text, keys, mouse, search and links
+//! * [`paste`]: the question before pasted text that would run at once
 //! * [`session`]: the program in the pseudo-terminal
 //! * [`screen`]: what it wrote: the text, the commands run, links, pictures
 //! * [`integration`]: the scripts that make shells mark their commands
@@ -20,6 +21,7 @@ mod integration;
 mod layout;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod links;
+mod paste;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod pictures;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,10 +37,13 @@ mod view;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+#[cfg(test)]
+pub use desktop::task_text;
 #[cfg(not(target_arch = "wasm32"))]
 pub use desktop::{
     container_starting, on_exit, open_in, open_shared, poll_tasks, remote_argv, run, running_tasks,
-    spawn_task, stop_task, task_screen, ui, Terminal, CONTAINER_STARTING,
+    spawn_task, stop_task, stop_task_of, task_process, task_screen, ui, Terminal,
+    CONTAINER_STARTING,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use links::resolve as resolve_path;

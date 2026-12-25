@@ -28,7 +28,11 @@ step() {
 }
 step "Formatting" cargo fmt --all -- --check
 step "Tests" cargo nextest run --config-file .devcontainer/nextest.toml --profile verify \
-  --workspace --all-targets --locked --status-level fail --final-status-level fail
+  --workspace --all-targets --locked --status-level fail --final-status-level fail \
+  -E 'not (binary_id(nex-cell::cell) | binary_id(nex-damaged::readers))'
+# these two have a main of their own, which nextest cannot list
+step "Tests of the locked-down process" cargo test --locked -p nex-cell --test cell
+step "Tests with damaged files" cargo test --locked -p nex-damaged --test readers
 step "Report" python3 .devcontainer/report.py artifacts
 step "Clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
 # the web app; the C headers of the grammars, as in upstream's CI

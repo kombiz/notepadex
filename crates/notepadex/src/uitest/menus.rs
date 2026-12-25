@@ -83,7 +83,7 @@ fn sample() -> Ui {
     ui
 }
 
-fn buttons(ui: &Ui) -> Vec<Seen> {
+pub fn buttons(ui: &Ui) -> Vec<Seen> {
     ui.seen()
         .into_iter()
         .filter(|s| s.role == Role::Button)
@@ -91,7 +91,7 @@ fn buttons(ui: &Ui) -> Vec<Seen> {
 }
 
 /// The buttons on the screen that are not in `before`.
-fn new_buttons(ui: &Ui, before: &[Seen]) -> Vec<Seen> {
+pub fn new_buttons(ui: &Ui, before: &[Seen]) -> Vec<Seen> {
     buttons(ui)
         .into_iter()
         .filter(|b| {
@@ -308,6 +308,10 @@ fn try_case(case: &Case, entry: &Entry, problems: &mut Problems) {
 struct State {
     texts: Vec<(String, String)>,
     selection: String,
+    /// The styled ranges and the bookmarks of each document. What is
+    /// painted does not show that some are gone.
+    #[allow(clippy::type_complexity)]
+    marks: Vec<(Vec<(u8, usize, usize)>, Vec<usize>)>,
     /// The colours of the tabs.
     colours: Vec<Option<u8>>,
     screen: Vec<String>,
@@ -337,6 +341,11 @@ impl State {
                 .tabs
                 .iter()
                 .map(|t| (t.name(), t.doc.text().to_string()))
+                .collect(),
+            marks: app
+                .tabs
+                .iter()
+                .map(|t| (t.doc.all_marks(), t.doc.bookmarks().collect()))
                 .collect(),
             colours: app.tabs.iter().map(|t| t.colour).collect(),
             selection: {
@@ -374,6 +383,9 @@ impl State {
         }
         if self.selection != after.selection {
             out.push("selection".to_string());
+        }
+        if self.marks != after.marks {
+            out.push("marks".to_string());
         }
         if self.colours != after.colours {
             out.push("tab colours".to_string());
@@ -882,6 +894,39 @@ fn reload_asks_before_changes_are_lost() {
     });
 }
 
+/// A file that another program wrote again: its lines wrap where the new text
+/// does, not where the old one did.
+#[test]
+fn a_reloaded_file_wraps_anew() {
+    use crate::resources::cmd::IDM_VIEW_WRAP;
+    isolated("menus::a_reloaded_file_wraps_anew", || {
+        let path = work_dir().join("text.txt");
+        let long = "some words that go on past the edge of the window ".repeat(20);
+        std::fs::write(&path, &long).unwrap();
+        let mut ui = Ui::sized(false, std::slice::from_ref(&path), TALL);
+        let ctx = ui.h.ctx.clone();
+        ui.app().run_command(&ctx, IDM_VIEW_WRAP);
+        ui.app().settings.show_whitespace = true;
+        ui.app().settings.show_npc = true;
+        ui.settle();
+        let rows = |ui: &mut Ui| {
+            let tab = ui.app().tab();
+            tab.view.layout(&tab.doc, 4).rows()
+        };
+        assert!(rows(&mut ui) > 1, "it does not wrap");
+
+        std::fs::write(&path, "short").unwrap();
+        assert!(crate::file_watch::reload(ui.app(), 0, false));
+        ui.settle();
+        assert_eq!((ui.text().as_str(), rows(&mut ui)), ("short", 1));
+
+        std::fs::write(&path, &long).unwrap();
+        assert!(crate::file_watch::reload(ui.app(), 0, false));
+        ui.settle();
+        assert!(rows(&mut ui) > 1, "the long line is on one row");
+    });
+}
+
 /// While a question about a file is open nothing goes on behind it, and the
 /// keyboard is in it, then in the text again.
 #[test]
@@ -952,7 +997,7 @@ fn nothing_goes_on_behind_a_question_about_a_file() {
                 for _ in 0..frames {
                     ui.frame();
                 }
-                crate::file_watch::reload_command(ui.app());
+                crate::file_watch::reload_asked(ui.app(), 0);
                 ui.settle();
                 assert!(asks(&ui), "asked again");
                 ui.key(Modifiers::NONE, Key::Enter);

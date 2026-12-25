@@ -1355,6 +1355,7 @@ fn find_in_files(app: &mut App, ctx: &egui::Context, projects: bool) {
             matcher,
             source,
             open,
+            index: crate::file_finder::index(app),
         };
         stop_search(app, ctx);
         let ctx2 = ctx.clone();

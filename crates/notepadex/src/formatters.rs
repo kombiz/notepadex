@@ -19,6 +19,8 @@
 //! * Edit > Format Document, Format Selection (Prettier's range, or the
 //!   language server's) and Format on Save; File > Save then formats
 //!   first.
+//! * In a folder that is not trusted no formatter program runs
+//!   (crate::trust).
 
 use crate::app::App;
 use serde_json::Value;
@@ -478,6 +480,15 @@ pub enum StepKind {
     },
 }
 
+impl StepKind {
+    fn name(&self) -> &str {
+        match self {
+            StepKind::Run(step) => &step.name,
+            StepKind::Prettier { .. } => "Prettier",
+        }
+    }
+}
+
 pub fn substitute(arg: &str, path: &str) -> String {
     arg.replace("{buffer_path}", path)
 }
@@ -550,11 +561,21 @@ pub fn keep_line_breaks(input: &str, output: String) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// Runs one formatter program on `text`: its output, or why not.
-pub fn run_step(step: &Step, text: &str) -> Result<String, String> {
+use nex_lsp::servers::PRETTIER;
+#[cfg(not(target_arch = "wasm32"))]
+/// Runs one formatter program on `text`, restricted to `limits` when there
+/// are some: its output, or why not.
+pub fn run_step(
+    step: &Step,
+    text: &str,
+    limits: Option<&nex_fence::Limits>,
+) -> Result<String, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new(&step.program);
+    let mut cmd = match limits {
+        Some(l) => l.command(&step.program)?,
+        None => Command::new(&step.program),
+    };
     cmd.args(&step.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -634,23 +655,6 @@ fn which(_: &str, _: &[(String, String)]) -> Option<PathBuf> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// Prettier, installed as zedex installs its npm servers.
-const PRETTIER: nex_lsp::servers::ServerSpec = nex_lsp::servers::ServerSpec {
-    id: "prettier",
-    command: "prettier",
-    args: &[],
-    languages: &[],
-    root_markers: &[],
-    install: nex_lsp::servers::Install::Npm(&["prettier"]),
-    hint: "Install Prettier with `npm install -g prettier`.",
-    tcp_port: None,
-    addon: false,
-    requires_marker: false,
-    initialization_options: None,
-    settings: None,
-};
-
-#[cfg(not(target_arch = "wasm32"))]
 /// `PATH` with NotepadEX's own Node.js first, when it has one.
 fn node_path() -> Option<std::ffi::OsString> {
     let dir = nex_lsp::install::private_node_dir(&install_dir()?)?;
@@ -659,13 +663,17 @@ fn node_path() -> Option<std::ffi::OsString> {
 
 /// Runs a plan's program steps one after the other.
 #[cfg(target_arch = "wasm32")]
-fn run_plan(_: Vec<StepKind>, _: String) -> Result<String, String> {
+fn run_plan(_: Vec<StepKind>, _: String, _: Option<nex_fence::Limits>) -> Result<String, String> {
     Err("Formatters do not run in the web app".into())
 }
 
 /// Runs a plan's program steps one after the other.
 #[cfg(not(target_arch = "wasm32"))]
-fn run_plan(steps: Vec<StepKind>, text: String) -> Result<String, String> {
+fn run_plan(
+    steps: Vec<StepKind>,
+    text: String,
+    limits: Option<nex_fence::Limits>,
+) -> Result<String, String> {
     let mut text = text;
     for s in steps {
         let step = match s {
@@ -690,7 +698,11 @@ fn run_plan(steps: Vec<StepKind>, text: String) -> Result<String, String> {
                 }
             }
         };
-        text = run_step(&step, &text)?;
+        text = run_step(&step, &text, limits.as_ref()).map_err(|e| {
+            e + limits
+                .as_ref()
+                .map_or("", |_| crate::restricted::HINT_AFTER)
+        })?;
     }
     Ok(text)
 }
@@ -754,6 +766,10 @@ pub struct Formatters {
     /// settings.json says nothing.
     pub on_save: bool,
     jobs: Vec<Job>,
+    /// The user was asked whether to install Prettier, and agreed.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    prettier_asked: bool,
+    prettier_allowed: bool,
 }
 
 fn grammar(app: &App, index: usize) -> Option<&'static str> {
@@ -787,6 +803,9 @@ fn plan(app: &mut App, ctx: &egui::Context, index: usize, range: bool) -> Result
             .and_then(Path::parent)
             .map(Path::to_path_buf)
     });
+    // a document without a file is in no project, whatever folder NotepadEX
+    // was started in
+    let cwd = cwd.unwrap_or_else(crate::app::config_dir);
     let indent = {
         let saved = app.active;
         app.active = index;
@@ -806,7 +825,7 @@ fn plan(app: &mut App, ctx: &egui::Context, index: usize, range: bool) -> Result
         !crate::platform::IS_WEB && e.prettier_allowed.unwrap_or(true) && prettier_formats(&file);
     let prettier = |sel| StepKind::Prettier {
         args: prettier_args(&file, &e.prettier, indent, sel),
-        root: cwd.clone().unwrap_or_else(|| PathBuf::from(".")),
+        root: cwd.clone(),
     };
     let server = crate::lsp_features::can_format(app, ctx, index);
     #[cfg(not(target_arch = "wasm32"))]
@@ -839,7 +858,7 @@ fn plan(app: &mut App, ctx: &egui::Context, index: usize, range: bool) -> Result
                             .as_deref()
                             .and_then(Path::parent)
                             .map(Path::to_path_buf)
-                            .or(cwd.clone()),
+                            .or_else(|| Some(cwd.clone())),
                         path_env: None,
                         env: env.clone(),
                     }));
@@ -856,7 +875,7 @@ fn plan(app: &mut App, ctx: &egui::Context, index: usize, range: bool) -> Result
                     name: command.clone(),
                     program,
                     args: arguments.iter().map(|a| substitute(a, &file)).collect(),
-                    cwd: cwd.clone(),
+                    cwd: Some(cwd.clone()),
                     path_env: None,
                     env: env.clone(),
                 }));
@@ -877,6 +896,68 @@ fn format_on_save(app: &mut App, ctx: &egui::Context, index: usize) -> bool {
     let e = effective(&files, &[zed_language(g), npp_name.as_str()]);
     let server = crate::lsp_features::server_format_on_save(app, ctx);
     e.format_on_save.unwrap_or(app.formatters.on_save || server)
+}
+
+/// A document to format once Prettier may be installed.
+pub struct Waiting {
+    tab: u64,
+    then_save: bool,
+    range: bool,
+}
+
+/// Whether `steps` have to wait for the user to let Prettier be installed;
+/// asks then.
+#[cfg(not(target_arch = "wasm32"))]
+fn ask_for_prettier(app: &mut App, ctx: &egui::Context, steps: &[StepKind], w: Waiting) -> bool {
+    use nex_lsp::config::MayInstall;
+    let missing = steps.iter().any(
+        |s| matches!(s, StepKind::Prettier { root, .. } if find_prettier(Some(root)).is_none()),
+    );
+    if !missing || app.formatters.prettier_allowed {
+        return false;
+    }
+    match crate::lsp::install_config(app, ctx).may_install(PRETTIER.id) {
+        MayInstall::Yes => return false,
+        // a save goes ahead without it; asked for by hand, it is offered
+        MayInstall::No if w.then_save => return true,
+        _ if w.then_save && app.formatters.prettier_asked => return true,
+        _ => {}
+    }
+    app.formatters.prettier_asked = true;
+    let offer = nex_lsp::install::offer(&PRETTIER, install_dir().as_deref());
+    let of = crate::lsp_features::Offered::Prettier(w);
+    crate::lsp_features::ask_install(app, ctx, of, &offer);
+    true
+}
+
+#[cfg(target_arch = "wasm32")]
+fn ask_for_prettier(_: &mut App, _: &egui::Context, _: &[StepKind], _: Waiting) -> bool {
+    false
+}
+
+/// What the user said to installing Prettier: the document that waited is
+/// formatted (and saved again, if it was a save).
+pub fn prettier_answer(
+    app: &mut App,
+    ctx: &egui::Context,
+    waiting: Waiting,
+    answer: nex_lsp::Consent,
+) {
+    use nex_lsp::Consent;
+    let config = crate::lsp::install_config(app, ctx);
+    match answer {
+        Consent::NotNow => return,
+        Consent::Never => return config.set_declined("prettier", true),
+        Consent::Install => config.set_declined("prettier", false),
+    }
+    app.formatters.prettier_allowed = true;
+    let Some(index) = tab_index(app, waiting.tab) else {
+        return;
+    };
+    app.notify(ctx, "Installing Prettier");
+    if let Err(e) = start(app, ctx, index, waiting.then_save, waiting.range) {
+        app.notify(ctx, format!("Not formatted: {e}"));
+    }
 }
 
 /// Formats tab `index` (and saves it after, with `then_save`). False when
@@ -905,12 +986,46 @@ fn start(
         }
         return Ok(false);
     }
+    // the project says which programs run, and they read its settings and
+    // plugins
+    let path = app.tabs[index].doc.path.clone();
+    if let Some(dir) = path.as_deref().and_then(Path::parent) {
+        if !crate::trust::is_trusted(dir) {
+            let names: Vec<&str> = p.steps.iter().map(StepKind::name).collect();
+            let what = format!("the formatter {}", names.join(" and "));
+            if then_save {
+                crate::trust::held(dir, &what);
+                return Ok(false);
+            }
+            crate::trust::ask(dir, &what);
+            return Err("the folder is not trusted".into());
+        }
+    }
+    let waiting = Waiting {
+        tab: app.tabs[index].id,
+        then_save,
+        range,
+    };
+    if ask_for_prettier(app, ctx, &p.steps, waiting) {
+        // a save does not wait for the answer
+        return Ok(!then_save);
+    }
     let (tx, rx) = channel();
     let text = app.tabs[index].doc.text();
     let steps = p.steps;
+    #[cfg(target_arch = "wasm32")]
+    let limits = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    let limits = match path.as_deref().and_then(Path::parent) {
+        Some(dir) => {
+            let tools = crate::toolchains::activated(app, dir);
+            crate::restricted::limits(app, &[dir], &tools)?
+        }
+        None => None,
+    };
     let repaint = ctx.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(run_plan(steps, text));
+        let _ = tx.send(run_plan(steps, text, limits));
         repaint.request_repaint();
     });
     let deadline = ctx.input(|i| i.time) + SAVE_TIMEOUT;
@@ -1192,7 +1307,10 @@ mod tests {
             path_env: None,
             env: Vec::new(),
         };
-        assert_eq!(run_step(&step, "fn main() {}\n").unwrap(), "FN MAIN() {}\n");
+        assert_eq!(
+            run_step(&step, "fn main() {}\n", None).unwrap(),
+            "FN MAIN() {}\n"
+        );
         let failing = Step {
             name: "false".into(),
             program: "false".into(),
@@ -1201,7 +1319,7 @@ mod tests {
             path_env: None,
             env: Vec::new(),
         };
-        assert!(run_step(&failing, "x").is_err());
+        assert!(run_step(&failing, "x", None).is_err());
         let missing = Step {
             name: "nope".into(),
             program: "/no/such/formatter".into(),
@@ -1210,7 +1328,7 @@ mod tests {
             path_env: None,
             env: Vec::new(),
         };
-        assert!(run_step(&missing, "x")
+        assert!(run_step(&missing, "x", None)
             .unwrap_err()
             .contains("could not start"));
     }
