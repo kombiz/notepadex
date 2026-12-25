@@ -8,8 +8,12 @@ use super::{isolated, work_dir};
 fn a_second_launch_brings_its_switches() {
     use crate::resources::cmd::IDM_VIEW_MONITORING;
     isolated("launch::a_second_launch_brings_its_switches", || {
+        // by its real name: on GitHub's Windows machines the folder for
+        // temporary files has a short one, and a session opens a file again
+        // that is open under another name
+        let dir = nex_core::fs::canonicalize(&work_dir()).unwrap();
         let file = |name: &str| {
-            let path = work_dir().join(name);
+            let path = dir.join(name);
             std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
             path
         };
