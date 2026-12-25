@@ -162,7 +162,6 @@ fn font_resolver() -> &'static usvg::FontdbResolver {
 }
 
 fn with_own_fonts(mut db: usvg::fontdb::Database) -> usvg::fontdb::Database {
-    let system = !db.is_empty();
     let egui_fonts = egui::FontDefinitions::default();
     for data in egui_fonts.font_data.values() {
         db.load_font_data((*data.font).as_ref().to_vec());
@@ -181,12 +180,32 @@ fn with_own_fonts(mut db: usvg::fontdb::Database) -> usvg::fontdb::Database {
             db.load_font_data(bytes.into_owned());
         }
     }
-    if !system {
-        db.set_sans_serif_family("KaTeX_SansSerif");
-        db.set_serif_family("KaTeX_Main");
-        db.set_monospace_family("Hack");
-        db.set_cursive_family("KaTeX_SansSerif");
-        db.set_fantasy_family("KaTeX_SansSerif");
+    // for the kinds of fonts the system names none that is there: on Linux
+    // it is the last one that fontconfig's files name, installed or not, and
+    // text without a font of its own was not drawn
+    use usvg::fontdb::{Database, Family};
+    type Set = fn(&mut Database);
+    let own: [(Family, Set); 5] = [
+        (Family::SansSerif, |db| {
+            db.set_sans_serif_family("KaTeX_SansSerif")
+        }),
+        (Family::Serif, |db| db.set_serif_family("KaTeX_Main")),
+        (Family::Monospace, |db| db.set_monospace_family("Hack")),
+        (Family::Cursive, |db| {
+            db.set_cursive_family("KaTeX_SansSerif")
+        }),
+        (Family::Fantasy, |db| {
+            db.set_fantasy_family("KaTeX_SansSerif")
+        }),
+    ];
+    for (kind, set) in own {
+        let name = db.family_name(&kind);
+        let there = db
+            .faces()
+            .any(|f| f.families.iter().any(|(n, _)| n == name));
+        if !there {
+            set(&mut db);
+        }
     }
     db
 }
@@ -668,6 +687,34 @@ pub fn resolve(src: &str, base: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The system names a font that is not installed.
+    #[test]
+    fn text_has_a_font_that_is_there() {
+        use usvg::fontdb::{Database, Family, Query};
+        let mut db = Database::new();
+        db.load_font_data(nex_diagram::HAND.to_vec());
+        db.set_serif_family("Not There");
+        db.set_cursive_family("Excalifont");
+        let db = with_own_fonts(db);
+        let kinds = [
+            Family::Serif,
+            Family::SansSerif,
+            Family::Monospace,
+            Family::Cursive,
+            Family::Fantasy,
+        ];
+        for kind in kinds {
+            let families = &[kind];
+            let query = Query {
+                families,
+                ..Default::default()
+            };
+            assert!(db.query(&query).is_some(), "{kind:?}");
+        }
+        // one that is there stays
+        assert_eq!(db.family_name(&Family::Cursive), "Excalifont");
+    }
 
     #[test]
     fn local_paths() {
