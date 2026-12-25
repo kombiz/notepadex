@@ -1,28 +1,29 @@
 # Blockers
 
-Checked 2026-12-24. This repository has no open issues (the feature is off) and no open pull requests. The items below are steps in [V1.md](V1.md).
+Checked 2026-12-25 at `8157c89b` (`develop`). The steps are those of the build order in [V1.md](V1.md).
 
-## Outside this repo
+## Outside this repository
 
-| Blocker | Who or what must move | Link | Blocks | Cleared when |
-| --- | --- | --- | --- | --- |
-| E2B ends for this fork on 2026-12-31 | Nobody: a fixed date. Move the gate to `docker` first | [verify-branch](../.devcontainer/verify-branch) | Every merge after that date, until step 2 is done | `verify-branch <branch> docker` exits 0 |
-| Plugin checks need a Windows 11 machine with real plugins | Somebody starts one | [docs/fork-windows.md](../docs/fork-windows.md) | Step 6 | A result table is on the pull request |
-
-Upstream moves fast: 22 commits in the day after the last sync. That is a cost, not a blocker. Each week of waiting adds conflicts.
-
-Two settings need a yes from the owner. They block nothing: `fork/main` as the default branch, and Issues turned on.
-
-## Inside this repo: order of work
-
-| Item | Needs first | Why |
+| Blocker | What must happen | Blocks |
 | --- | --- | --- |
-| 1. Updater and version | nothing | An installed fork build is replaced by upstream's release, and the fixes are gone |
-| 2. Docker as the default gate | nothing. Due 2026-12-31 | `verify-branch` still picks E2B, and no Docker run is recorded for this repository |
-| 3. Windows compile check | nothing | GitHub's Windows runners can do it. Clippy without the tests first: the tests do not compile on Windows until step 4 |
-| 4. Upstream sync | 2 and 3 | 13 files conflict, among them `npp/win.rs`, which is compiled only for Windows |
-| 5. Packages | 1 and 4 | A package with the updater on does not stay what it is |
-| 6. Plugin check | 5 and a Windows machine | It must test the package people install |
+| The plugin check needs a Windows 11 machine with the seven plugins | Somebody starts one and follows [docs/fork-windows.md](../docs/fork-windows.md) | Step 6 |
+| The Docker run needs a Docker host that `verify-run` is set up with | Somebody with that setup runs `.devcontainer/verify-branch <branch> docker` | Step 3 |
 
-The 13 files that conflicted in a trial merge of upstream `fda52fae` into `b2658647`:
-`app.rs`, `cmdline.rs`, `commands.rs`, `file_watch.rs`, `log_viewer.rs`, `mcp/tools.rs`, `multiwindow.rs`, `npp/mod.rs`, `npp/win.rs`, `terminal/desktop.rs`, `uitest/clones.rs`, `uitest/compare.rs`, `uitest/mod.rs` (all in `crates/notepadex/src`).
+Nothing outside this repository blocks steps 1, 2, 4 and 5.
+
+## Inside this repository: order of work
+
+| Step | Needs first | Why |
+| --- | --- | --- |
+| 1. Merge #31 | nothing. Open as a draft on 2026-12-25 | Without it a new upstream release, or a failed lookup, can fail the installer test of step 4 |
+| 2. Fork and commit in About | nothing | Without it nobody can tell the fork's build from upstream's |
+| 3. One run with `docker` | nothing | `verify-branch` uses E2B unless told otherwise, and no pull request records a Docker run. Without E2B the gate would rest on an unproven path. |
+| 4. `develop` into `main` | 1 and 2 | It is the first run of the Windows jobs in this fork. They can find faults that the sandbox cannot see. |
+| 5. Update on Linux | 4 | `notepadex-update` builds `main` |
+| 6. Windows zip and plugins | 4, and a Windows 11 machine | The zip comes from the `ci.yml` run of step 4 |
+
+Steps 1, 2 and 3 can go on side by side. `develop` can go into `main` before step 2 is done. Then step 4 comes once more, because V1 is checked on one build.
+
+## A cost, not a blocker
+
+Upstream moves fast: on 2026-12-25, one day after 0.6.8, its `develop` had 69 commits that this fork lacks. A later merge has more conflicts. V1 does not wait for the next one.

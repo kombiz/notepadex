@@ -1,10 +1,14 @@
 # Working on this fork
 
 This is a fork of [iairu/notepadex](https://github.com/iairu/notepadex). Some
-things exist only here and never go upstream: this file, `verify.sh`,
-`.devcontainer/`, `packaging/linux/update.sh`, the auto-updater that is off by
-default, the last lines of `.gitignore`, and `impl Drop for Ui` at the
-end of `crates/notepadex/src/uitest/driver.rs`.
+things exist only here and never go upstream: this file, `CLAUDE.md`, `.plan/`,
+`docs/fork-windows.md`, `verify.sh`, `.devcontainer/`,
+`packaging/linux/update.sh`, the auto-updater that is off by default, the last
+lines of `.gitignore`, and `impl Drop for Ui` at the end of
+`crates/notepadex/src/uitest/driver.rs`.
+
+What comes next: [.plan/V1.md](.plan/V1.md). What is in the way:
+[.plan/BLOCKERS.md](.plan/BLOCKERS.md).
 
 ## Branches
 
@@ -16,6 +20,9 @@ end of `crates/notepadex/src/uitest/driver.rs`.
 
 Upstream's own branch is `upstream/develop`. Its news come in with a task branch
 that merges it.
+
+Always pass `-R kombiz/notepadex` to `gh`. In a clone with an `upstream` remote
+it can pick upstream instead.
 
 ## The gate
 
@@ -60,6 +67,15 @@ It does **not** check what upstream's CI does on Windows (code under
 `cfg(windows)`, the release build, the installer), the tests in
 `crates/nex-lsp/web`, or the build of the website and the web app. Say so in the
 pull request when a fix touches one of these.
+
+Whole files that the sandbox does not compile: `apart.rs`, `host.rs`, `link.rs`,
+`menubar.rs`, `own.rs`, `place.rs` and `win.rs` in `crates/notepadex/src/npp`,
+`print_win.rs` and `shell_menu.rs` in `crates/notepadex/src`, and
+`crates/nex-shell/src/com.rs`. Other files have Windows parts too. How to check
+such a fix by hand: [docs/fork-windows.md](docs/fork-windows.md).
+
+`verify.sh` must keep its `touch` step. The files arrive with old times, and
+Cargo would test the code compiled in the image instead.
 
 ## Interface tests
 

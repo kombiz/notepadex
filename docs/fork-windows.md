@@ -22,7 +22,7 @@ The files in the three folders belong to root afterwards.
 
 - Use a Windows 11 machine with nothing extra installed. A missing C runtime shows only there.
 - A virtual machine without a graphics driver has no OpenGL 2.0. Put Mesa's `opengl32.dll` and `libgallium_wgl.dll` beside `notepadex.exe`, and set `GALLIUM_DRIVER=llvmpipe`.
-- Use `-settingsDir=<folder>` for a clean profile. Turn the auto-updater off in it.
+- Use `-settingsDir=<folder>` for a clean profile. The auto-updater is off by default in this fork. Leave it off: it installs upstream's release.
 - Run the same steps in Notepad++ as a control, and look at its picture too. A plugin can fail there as well.
 
 ## Plugins
