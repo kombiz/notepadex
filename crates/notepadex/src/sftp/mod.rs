@@ -27,7 +27,7 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 #[cfg(not(target_arch = "wasm32"))]
-mod conn;
+pub(crate) mod conn;
 #[cfg(not(target_arch = "wasm32"))]
 mod exec;
 pub mod proto;
@@ -68,15 +68,26 @@ use nex_core::ssh::cache_root as ssh_cache_root;
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub use nex_core::ssh::{local_path, parse_url, Server};
 
-/// Where the copies of remote files are kept (see `nex_core::ssh`).
+/// Where the copies of remote files are kept (see `nex_core::ssh`), by its
+/// real name: that is what the documents of the copies have.
 pub fn cache_root() -> PathBuf {
-    ssh_cache_root()
+    let root = ssh_cache_root();
+    // (it has none before it is there)
+    let _ = nex_core::fs::create_dir_all(&root);
+    nex_core::fs::canonicalize(&root).unwrap_or(root)
 }
 
 /// The server and remote path of a document's file, when it is the local
 /// copy of a remote file.
 pub fn remote_file(local: &Path) -> Option<(Server, String)> {
     nex_core::ssh::locate(local)
+}
+
+/// Whether `a` and `b` are the local copy of the same remote file: a tab of
+/// an earlier session can have the folder of the copies by another name.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn same_copy(a: &Path, b: &Path) -> bool {
+    a == b || remote_file(a).is_some_and(|f| remote_file(b) == Some(f))
 }
 
 /// `sftp://...` for the local copy of a remote file (the tab's tooltip and
@@ -147,23 +158,36 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     let _ = (app, ctx);
 }
 
+/// The server and remote path of an `sftp://` URL that came as a path.
+#[cfg(not(target_arch = "wasm32"))]
+fn url_in(path: &Path) -> Option<(Server, String)> {
+    let text = path.to_string_lossy();
+    // `sftp:/x` is what a path normalizer leaves of `sftp://x`
+    if nex_core::ssh::strip_prefix_ci(&text, "sftp:/").is_some()
+        && nex_core::ssh::strip_prefix_ci(&text, "sftp://").is_none()
+    {
+        return parse_url(&format!("sftp://{}", text[6..].replace('\\', "/")));
+    }
+    parse_url(&text)
+}
+
+/// The path the document of `path` has, a path that [`intercept_open`] took:
+/// that of the local copy [`conn::download`] writes, for a URL and for a copy
+/// that came by another name of its folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn document_path(path: &Path) -> PathBuf {
+    match url_in(path).or_else(|| remote_file(path)) {
+        Some((server, remote)) => local_path(&cache_root(), &server, &remote),
+        None => path.to_path_buf(),
+    }
+}
+
 /// `App::open_path` asks first: `sftp://` URLs, and local copies whose
 /// file is gone, are fetched from the server. True when it took the path.
 pub fn intercept_open(app: &mut App, path: &Path) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let text = path.to_string_lossy();
-        // `sftp:/x` is what a path normalizer leaves of `sftp://x`
-        let fixed;
-        let text = if nex_core::ssh::strip_prefix_ci(&text, "sftp:/").is_some()
-            && nex_core::ssh::strip_prefix_ci(&text, "sftp://").is_none()
-        {
-            fixed = format!("sftp://{}", text[6..].replace('\\', "/"));
-            fixed.as_str()
-        } else {
-            &text
-        };
-        if let Some((server, remote)) = parse_url(text) {
+        if let Some((server, remote)) = url_in(path) {
             conn::download(app, server, remote, true);
             return true;
         }
@@ -172,10 +196,11 @@ pub fn intercept_open(app: &mut App, path: &Path) -> bool {
         }
         // a file of a remote folder is fetched fresh, unless a tab has it;
         // any other copy only when it is gone
-        let open_in_tab = app.tabs.iter().any(|t| t.doc.path.as_deref() == Some(path));
-        let in_folder = !open_in_tab && !path.is_dir() && nex_core::ssh::in_workspace(path);
-        if !path.exists() || in_folder {
-            if let Some((server, remote)) = remote_file(path) {
+        // (the disk is not asked about any other file: it can be a slow one)
+        if let Some((server, remote)) = remote_file(path) {
+            let open_in_tab = app.tabs.iter().any(|t| t.doc.path.as_deref() == Some(path));
+            let in_folder = !open_in_tab && !path.is_dir() && nex_core::ssh::in_workspace(path);
+            if !path.exists() || in_folder {
                 conn::download(app, server, remote, true);
                 return true;
             }
@@ -189,15 +214,19 @@ pub fn intercept_open(app: &mut App, path: &Path) -> bool {
 pub fn saved(app: &mut App, index: usize) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(path) = app.tabs.get(index).and_then(|t| t.doc.path.clone()) else {
-            return;
-        };
-        let Some((server, remote)) = remote_file(&path) else {
-            return;
-        };
-        conn::upload(app, server, remote, path, false);
+        if let Some(path) = app.tabs.get(index).and_then(|t| t.doc.path.clone()) {
+            saved_file(app, &path);
+        }
     }
     let _ = (app, index);
+}
+
+/// The local copy `path` of a remote file was written.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn saved_file(app: &mut App, path: &Path) {
+    if let Some((server, remote)) = remote_file(path) {
+        conn::upload(app, server, remote, path.to_path_buf(), false);
+    }
 }
 
 /// A connection of its own to `server` (the Explorer's listings), with the
@@ -207,11 +236,20 @@ pub fn saved(app: &mut App, index: usize) {
 pub(crate) fn connect(server: &Server) -> Result<conn::Session, String> {
     conn::connect(server, nex_core::ssh::password(server).as_deref()).map_err(|(text, auth)| {
         if auth {
-            format!("{text}\n\nType the password in File > {OPEN_FOLDER_TITLE} and connect again, or add your key to the SSH agent.")
+            login_hint(text)
         } else {
             text
         }
     })
+}
+
+/// What ssh said, with what to do about it when it refused the login.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn login_hint(text: String) -> String {
+    if !conn::refused(&text) {
+        return text;
+    }
+    format!("{text}\n\nType the password in File > {OPEN_FOLDER_TITLE} and connect again, or add your key to the SSH agent.")
 }
 
 /// The names in folder `path`: (name, folder, link).

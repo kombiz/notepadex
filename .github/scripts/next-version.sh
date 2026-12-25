@@ -15,7 +15,8 @@ if [ -z "$cargo_version" ]; then
   exit 1
 fi
 
-latest=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/v##' |
+# Fork: it has no tags. Its builds are newer than upstream's newest release.
+latest=$(git ls-remote --tags --refs https://github.com/iairu/notepadex 'v*' | sed 's#.*refs/tags/v##' |
   grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
 
 if [ -z "$latest" ]; then

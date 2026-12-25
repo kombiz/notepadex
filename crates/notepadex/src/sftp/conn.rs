@@ -206,12 +206,22 @@ fn tab_of(app: &App, local: &Path) -> Option<usize> {
         .position(|t| t.doc.path.as_deref() == Some(local))
 }
 
+/// The tab to show for `local`: one with its folder's other name when none
+/// has just this path.
+fn tab_to_show(app: &App, local: &Path) -> Option<usize> {
+    let same = |t: &crate::app::Tab| {
+        let path = t.doc.path.as_deref();
+        path.is_some_and(|p| super::same_copy(p, local))
+    };
+    tab_of(app, local).or_else(|| app.tabs.iter().position(same))
+}
+
 /// Fetches `remote` from `server` into its local copy; opens it when
 /// `open`. An open copy is only shown.
 pub fn download(app: &mut App, server: Server, remote: String, open: bool) {
     let local = super::local_path(&super::cache_root(), &server, &remote);
     if open {
-        if let Some(i) = tab_of(app, &local) {
+        if let Some(i) = tab_to_show(app, &local) {
             app.activate(i);
             return;
         }
@@ -250,7 +260,7 @@ pub fn upload(app: &mut App, server: Server, remote: String, local: PathBuf, for
     );
 }
 
-fn mark_unsent(app: &mut App, local: &Path) {
+pub(crate) fn mark_unsent(app: &mut App, local: &Path) {
     if let Some(i) = tab_of(app, local) {
         app.tabs[i].doc.mark_dirty();
         crate::huge_view::mark_unsaved(app, i);
@@ -283,11 +293,12 @@ pub fn poll(app: &mut App, ctx: &egui::Context) {
                 app.sftp.ui.set_status(String::new(), false);
                 if open {
                     app.sftp.fresh.insert(local.clone());
-                    app.open_path(&local);
                     let then = app.sftp.opening.remove(&local);
-                    for f in then.into_iter().flatten() {
-                        f(app);
-                    }
+                    app.open_path_then(&local, move |app| {
+                        for f in then.into_iter().flatten() {
+                            f(app);
+                        }
+                    });
                     app.sftp.fresh.remove(&local);
                     app.notify(ctx, format!("Opened {}", server.url(&remote)));
                 }
@@ -464,7 +475,11 @@ pub(crate) fn connect(server: &Server, password: Option<&str>) -> Result<Session
                 child: None,
                 client: Files::Container(files),
             })
-            .map_err(|e| (e, false));
+            .map_err(|e| {
+                // that of the server it runs on
+                let auth = server.via.is_some() && refused(&e);
+                (e, auth)
+            });
     }
     let mut cmd = Command::new(nex_core::ssh::ssh_program());
     cmd.args(ssh_args(server, password.is_some()))
@@ -489,16 +504,9 @@ pub(crate) fn connect(server: &Server, password: Option<&str>) -> Result<Session
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = cmd.spawn().map_err(|e| {
-        (
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "No ssh program was found. Install OpenSSH (on Windows: Settings > System > Optional features > OpenSSH Client).".to_string()
-            } else {
-                format!("ssh could not start: {e}")
-            },
-            false,
-        )
-    })?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| (nex_core::ssh::cannot_start(&e), false))?;
     // what ssh says, for the error message
     let said = Arc::new(Mutex::new(String::new()));
     if let Some(mut err) = child.stderr.take() {
@@ -541,31 +549,17 @@ pub(crate) fn connect(server: &Server, password: Option<&str>) -> Result<Session
     }
 }
 
+/// Whether ssh says that the server refused the login.
+pub fn refused(said: &str) -> bool {
+    ["Permission denied (", "Too many authentication failures"]
+        .iter()
+        .any(|m| said.contains(m))
+}
+
 /// The lines of ssh's stderr worth showing, and whether the login was
 /// refused.
 pub fn explain(stderr: &str, e: &std::io::Error) -> (String, bool) {
-    let lines: Vec<&str> = stderr
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("Warning: Permanently added"))
-        .collect();
-    let auth = lines
-        .iter()
-        .any(|l| l.contains("Permission denied") || l.contains("Too many authentication failures"));
-    let text = if lines.is_empty() {
-        format!("The SFTP connection failed: {e}")
-    } else {
-        lines[lines.len().saturating_sub(6)..].join("\n")
-    };
-    let text = if lines
-        .iter()
-        .any(|l| l.contains("REMOTE HOST IDENTIFICATION HAS CHANGED"))
-    {
-        "The server's host key has changed since the last connection, which can mean someone is intercepting it. NotepadEX refuses to connect: if the change is expected, remove the old key with `ssh-keygen -R <host>`.".to_string()
-    } else {
-        text
-    };
-    (text, auth)
+    nex_core::ssh::explain(stderr, &format!("The SFTP connection failed: {e}"))
 }
 
 fn stamp(client: &mut Files, path: &str) -> Option<Stamp> {
