@@ -128,9 +128,7 @@ fn rename(app: &mut App, ctx: &egui::Context) {
                     });
                     match moved {
                         Ok(()) => {
-                            crate::lsp_features::file_renamed(app, &old, &new);
-                            let tab = app.tab();
-                            tab.doc.path = Some(new);
+                            crate::folder_ops::moved(app, &old, &new);
                             app.syntax.forget(id);
                         }
                         Err(e) => app.dialogs.message("Rename failed", e.to_string()),
@@ -312,12 +310,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 });
             });
             match answer {
-                Some(true) => match crate::platform::move_to_trash(&path) {
-                    Ok(()) => app.remove_tab(tab),
-                    Err(e) => app
-                        .dialogs
-                        .message("Delete File", format!("Delete File failed\n{e}")),
-                },
+                Some(true) => {
+                    crate::saving::wait_all(app);
+                    match crate::platform::move_to_trash(&path) {
+                        Ok(()) => app.remove_tab(tab),
+                        Err(e) => app
+                            .dialogs
+                            .message("Delete File", format!("Delete File failed\n{e}")),
+                    }
+                }
                 Some(false) => {}
                 None => app.ask = Some(Ask::Delete { tab }),
             }

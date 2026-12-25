@@ -46,6 +46,7 @@ pub fn title(name: &str, state: &DialogState) -> Option<String> {
 pub fn template(name: &str) -> Option<&'static nex_rc::Dialog> {
     match name {
         crate::shortcuts::MAPPER => Some(crate::shortcuts::mapper_template()),
+        crate::shortcuts::EDIT_KEY => Some(crate::shortcuts::key_template()),
         crate::styler::DIALOG => Some(crate::styler::template()),
         crate::plugins_admin::DIALOG => Some(crate::plugins_admin::template()),
         crate::udl::DIALOG => Some(crate::udl::template()),
@@ -456,6 +457,7 @@ pub fn split_command(line: &str) -> Vec<String> {
 /// Runs a command line (Run dialog, Run menu commands): a program with its
 /// arguments, or a URL or document for the system to open.
 pub fn launch(app: &mut App, ctx: &egui::Context, command: &str) {
+    crate::saving::wait_all(app);
     let line = expand_variables(app, command);
     let parts = split_command(&line);
     let Some(program) = parts.first() else {
@@ -484,11 +486,14 @@ pub fn launch(app: &mut App, ctx: &egui::Context, command: &str) {
         if let Some(dir) = dir.filter(|d| d.is_dir()) {
             c.current_dir(dir);
         }
-        if c.spawn().is_err() {
+        match c.spawn() {
+            Ok(child) => crate::platform::let_go(child),
             // a document or folder: what the system opens it with
-            if let Err(e) = crate::platform::open_with_system(&line) {
-                app.dialogs
-                    .message("Run", format!("Cannot run \"{line}\".\n{e}"));
+            Err(_) => {
+                if let Err(e) = crate::platform::open_with_system(&line) {
+                    app.dialogs
+                        .message("Run", format!("Cannot run \"{line}\".\n{e}"));
+                }
             }
         }
     }
@@ -742,7 +747,7 @@ fn windows(
         Some("IDC_WINDOWS_SAVE") => {
             for id in &chosen {
                 if let Some(i) = index_of(app, *id) {
-                    app.save_tab(i, false);
+                    app.save_in_background(i, false);
                 }
             }
         }

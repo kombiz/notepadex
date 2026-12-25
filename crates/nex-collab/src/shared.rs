@@ -1,11 +1,11 @@
 //! A shared document: the CRDT every participant has of it, and its way
 //! into and out of the document in the editor.
 
-use crate::wire::{version_of, DocId, DocInfo, Op, PersonId, Place, Sel, Version};
-use nex_core::clock::{Global, Lamport};
+use crate::wire::{lamport, version_of, DocId, DocInfo, Op, PersonId, Place, Sel, Version};
+use nex_core::clock::Lamport;
 use nex_core::panics::quietly;
 use nex_core::text::{Anchor, Bias, Buffer, BufferId, LineEnding, ReplicaId, Rope};
-use nex_core::Document;
+use nex_core::{Document, TextState};
 use std::ops::Range;
 
 /// Edits of a text: byte ranges and what takes their place.
@@ -20,9 +20,8 @@ pub struct Shared {
     pub info: DocInfo,
     me: PersonId,
     buffer: Buffer,
-    /// The document's buffer when both texts were last the same: its
-    /// lineage and version.
-    synced: Option<(u64, Global)>,
+    /// The document when both texts were last the same.
+    synced: Option<TextState>,
     /// Edits of others that are not in yet.
     inbox: Vec<Op>,
 }
@@ -69,6 +68,31 @@ impl Shared {
         v
     }
 
+    /// The text as it was at `version`; None while edits of it are not in.
+    pub fn text_at(&self, version: &Version) -> Option<String> {
+        let mut version: nex_core::clock::Global =
+            version.iter().map(|&(by, t)| lamport(by, t)).collect();
+        // the text it began with, unless there was none
+        let (now, base) = (self.buffer.version(), lamport(0, 1));
+        if now.observed(base) {
+            version.observe(base);
+        }
+        now.observed_all(&version)
+            .then(|| self.buffer.rope_for_version(&version).to_string())
+    }
+
+    /// Makes `edits` in a document that is not open here, and has no news;
+    /// returns them, to send.
+    pub fn rewrite(&mut self, edits: &Edits) -> Option<Op> {
+        if edits.is_empty() {
+            return None;
+        }
+        let op = self
+            .buffer
+            .edit(edits.iter().map(|(r, t)| (r.clone(), t.as_str())));
+        Op::from_text(&op)
+    }
+
     /// Puts an edit of somebody else in line for the next sync.
     pub fn receive(&mut self, op: Op) {
         self.inbox.push(op);
@@ -95,7 +119,7 @@ impl Shared {
     /// Declares that `doc` has the shared text now, as when it was made
     /// from it.
     pub fn attach(&mut self, doc: &Document) {
-        self.synced = Some((doc.lineage(), doc.buffer().version()));
+        self.synced = Some(doc.text_state());
     }
 
     /// Brings the document in the editor and the shared text together.
@@ -161,22 +185,19 @@ impl Shared {
 
     /// What changed in the document since the last sync.
     fn changes_in(&self, doc: &Document) -> Edits {
-        match &self.synced {
-            Some((lineage, version)) if *lineage == doc.lineage() => {
-                let buffer = doc.buffer();
-                if !buffer.version().changed_since(version) {
-                    return Vec::new();
-                }
-                buffer
-                    .edits_since::<usize>(version)
-                    .map(|e| {
-                        let new = buffer.text_for_range(e.new.clone()).collect();
-                        (e.old, new)
-                    })
-                    .collect()
-            }
+        let Some(then) = &self.synced else {
+            return difference(&self.buffer.text(), &doc.rope().to_string());
+        };
+        if doc.is_state(then) {
+            return Vec::new();
+        }
+        match doc.edits_since(then) {
+            Some(edits) => edits
+                .into_iter()
+                .map(|(old, new)| (old, doc.buffer().text_for_range(new).collect()))
+                .collect(),
             // the document was loaded again: the part that differs
-            _ => difference(&self.buffer.text(), &doc.rope().to_string()),
+            None => difference(&self.buffer.text(), &doc.rope().to_string()),
         }
     }
 

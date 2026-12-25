@@ -34,8 +34,8 @@ summary: The first Windows release.
 ---
 <h3 class="heading">Download x64</h3>
 <ul>
-  <li><a href="{{repo}}/releases/download/v{{version}}/NotepadEX-{{version}}-x64.zip">Portable (zip)</a></li>
-  <li><a href="{{repo}}/releases/download/v{{version}}/NotepadEX-{{version}}-x64.zip.sha256">SHA-256 digest</a></li>
+  <li><a href="{{repo}}/releases/download/v{{version}}/NotepadEX-{{version}}-windows-x64.zip">Portable (zip)</a></li>
+  <li><a href="{{repo}}/releases/download/v{{version}}/NotepadEX-{{version}}-windows-x64.zip.sha256">SHA-256 digest</a></li>
 </ul>
 <h3 class="heading">Download source code</h3>
 <p><a href="{{repo}}/releases/tag/v{{version}}">Source code on GitHub</a></p>
@@ -55,8 +55,8 @@ The pages under `/brand/` are built from `docs/brand/README.md` by `brand.mjs`: 
 The pages under `/docs/` are built by `docs.mjs` from `content/docs/`, in the layout of Dolisty's docs: a search field (Ctrl K), the sections as tabs under the header, a sidebar with every page of the section, a table of contents beside each page, and Previous / Next at the bottom.
 
 - `content/docs/nav.mjs` lists the sections and the order of their pages. Each page is `en/<section>/<page>.html`, and each section has its overview in `en/<section>.html`; `en/index.html` is the docs home.
-- A page starts with a comment holding `title`, `description` (70 to 160 characters), and optionally `nav` (a shorter name for the sidebar), `seo` (the title for search engines, at most 48 characters, as " | NotepadEX Docs" follows it) and `new: 0.2.9` (a "New" badge). The build fails when a title or description is too long or a link points to a missing page.
-- `<h2>` and `<h3>` get ids and go into the table of contents. Pictures are `/docs-img/<name>.webp` from `static/docs-img/` and need an `alt`; their sizes are filled in.
+- A page starts with a comment holding `title`, `description` (70 to 160 characters), and optionally `nav` (a shorter name for the sidebar), `seo` (the title for search engines, at most 48 characters, as " | NotepadEX Docs" follows it) and `new: 0.6.7` (a "New in 0.6.7" badge, for a page about something that version added or changed; it goes into the English page only, and the translations show it too). Take the badge off when the version is a few releases old. The build fails when a title or description is too long or a link points to a missing page.
+- `<h2>` and `<h3>` get ids and go into the table of contents. Pictures are `/docs-img/<name>.webp` from `static/docs-img/` and need an `alt`; their sizes are filled in. Most are taken from the program by [`shots/take.py`](shots/README.md).
 - Where the steps differ by platform, `<div class="os"><div data-os="windows" data-label="Windows">...</div><!-- /panel --> ... </div><!-- /os -->` shows tabs that remember the reader's choice. `data-os` takes `windows`, `mac`, `linux` and `web`, several separated by commas.
 - `<ol class="steps" data-howto="...">` is also written as HowTo data, and `<details class="faq">` as FAQPage data. Each page also gets TechArticle and breadcrumb data, and the home a search box for search engines.
 - A section added to an English page before its translations have it is marked `<h2 data-en>`: the translated pages then show it in English, in its place. Without the mark the build fails. Remove the mark when every translation has the section.
@@ -100,7 +100,7 @@ python3 -m http.server -d dist    # then open http://localhost:8000/app/
 
 You need Rust (`rustup`). The script adds the `wasm32-unknown-unknown` target and downloads the `wasm-bindgen` tool in the version `Cargo.lock` asks for (into `.tools/`). If `wasm-opt` from Binaryen is installed, it is used to make the download smaller.
 
-The language servers of the web app (JSON, CSS, HTML, TOML and YAML) are web workers in `dist/app/lsp/`. Their code is in `crates/nex-lsp/web`; the script installs its npm packages and bundles them. `npm test` in that folder runs their tests.
+The language servers of the web app (JSON, CSS, HTML, JavaScript and TypeScript, TOML and YAML) are web workers in `dist/app/lsp/`. Their code is in `crates/nex-lsp/web`; the script installs its npm packages and bundles them. `npm test` in that folder runs their tests.
 
 The script stamps the page and the service worker with a hash of the build. A new build therefore replaces the copy that browsers and home screen apps keep for use without a connection.
 
@@ -122,4 +122,4 @@ JetBrains Mono in `static/fonts/` is under the SIL Open Font License; see `stati
 
 ## Deployment
 
-Vercel builds the `website` folder with `node build.mjs && bash build-app.sh` and serves `dist/`. In production, `build-app.sh` takes the web app from the newest release on GitHub (`NotepadEX-<version>-web.zip`, checked against its SHA-256) instead of compiling it: the Release workflow has already built it, and compiling it with full optimization needs more memory than Vercel's build machine has. A push to `main` therefore shows the previous release until the new one is published and its deploy hook rebuilds the site. Previews compile the web app with less optimization. The settings are in `vercel.json`. Vercel makes a production deployment only from `main` (or `master`), including the release deploy hook, and a preview deployment only for branches with an open pull request into `develop`. Pushes to `develop`, pull requests into `main` and every other branch are not deployed: `git.deploymentEnabled` in `vercel.json` turns `develop` off, and `tools/vercel-ignore.mjs`, the project's Ignored Build Step, skips the rest. A branch pushed before its pull request is opened gets its first preview on the next push. The site is served at `https://www.notepadex.com`. The address used in links to the site itself comes from `SITE_URL` if it is set. The build reads `docs/brand`, so the Vercel project must include files outside its root directory, which is the default.
+Vercel builds the `website` folder with `node build.mjs && bash build-app.sh` and serves `dist/`. In production, `build-app.sh` takes the web app from the newest release on GitHub (`NotepadEX-<version>-web.zip`, checked against its SHA-256) instead of compiling it: the Release workflow has already built it, and compiling it with full optimization needs more memory than Vercel's build machine has. Previews compile the web app with less optimization. The settings are in `vercel.json`. Only two branches are deployed; `git.deploymentEnabled` in `vercel.json` turns off all others, pull requests included, so that they do not use up Vercel's daily deployments (a build that is skipped with an Ignored Build Step still counts). A push to `main` makes a Preview deployment. The `production` branch, set as the Production Branch in the Vercel project (Settings > Environments > Production), makes the Production deployment. Only the [website workflow](../.github/workflows/website.yml) writes to it: it runs after each release, or by hand, and takes the newest `main`. The site is served at `https://www.notepadex.com`. The address used in links to the site itself comes from `SITE_URL` if it is set. The build reads `docs/brand`, so the Vercel project must include files outside its root directory, which is the default.

@@ -28,7 +28,8 @@ that merges it.
    host that `verify-run` is set up with.
 4. Look at the pictures (see below).
 5. Get two reviews of the exact commit, by `gpt-6.3-astra` and `gemini-4-neon`.
-   Each posts its verdict on the pull request, with the full commit SHA.
+   Each posts its verdict on the pull request, with the full commit SHA. When
+   Astra is not available, Neon alone is enough: say so on the pull request.
 
 A new commit needs steps 3 to 5 again. Then merge it into `develop`.
 
@@ -38,9 +39,9 @@ change and text.
 
 ## From `develop` to `main`
 
-Open a pull request from `develop` into `main` and merge it with a merge commit.
-What is in it has passed the gate already. GitHub also runs `ci.yml` for it, on
-Windows too; look at the result before the merge.
+Open a draft pull request from `develop` into `main` and merge it with a merge
+commit. What is in it has passed the gate already. GitHub also runs `ci.yml` for
+it, on Windows too, when you mark it ready; look at the result before the merge.
 
 `notepadex-update` (`packaging/linux/update.sh`) builds and installs `main` on a
 Linux computer, whenever its user wants to.

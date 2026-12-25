@@ -17,9 +17,9 @@ fn wait_done(k: &Kernel, exec: u64) -> (Vec<Output>, bool) {
     while Instant::now() < until {
         for e in k.poll() {
             match e {
-                Event::Output { exec: x, output } if x == exec => {
-                    nex_kernel::output::push(&mut outs, output)
-                }
+                Event::Output {
+                    exec: x, output, ..
+                } if x == exec => nex_kernel::output::push(&mut outs, output),
                 Event::Done {
                     exec: x,
                     ok,
@@ -92,6 +92,9 @@ fn builtin_python() {
         return;
     };
     check_python(&spec, cfg!(unix));
+    // a restarted kernel's runs are not taken for those of the one before
+    let run = || Kernel::start(&spec, None, Arc::new(|| {})).execute("1");
+    assert_ne!(run(), run());
 }
 
 #[test]
@@ -137,6 +140,7 @@ fn jupyter_ipykernel() {
             interrupt_message: false,
         },
         dir: None,
+        place: Default::default(),
     };
     check_python(&spec, true);
     // rich output: a display_data with a picture
