@@ -966,6 +966,22 @@ fn add_row(ui: &mut Ui, s: &mut State, entries: &[Entry], change: &mut Option<Ch
     *change = Some(Change::Set(name, shape));
 }
 
+/// A property's value as the preview shows it.
+pub fn shown(shape: &Shape) -> String {
+    match shape {
+        Shape::Raw { source, text } => text.clone().unwrap_or(source.clone()),
+        s => s
+            .values()
+            .iter()
+            .map(|v| match value::Link::parse(v) {
+                Some(l) => l.label().to_string(),
+                None => v.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
 /// The properties of a note at the top of its Markdown Preview.
 pub fn preview_ui(ui: &mut Ui, front: &front_matter::Front) {
     if front.entries.is_empty() {
@@ -979,19 +995,7 @@ pub fn preview_ui(ui: &mut Ui, front: &front_matter::Front) {
             .show(ui, |ui| {
                 for e in &front.entries {
                     ui.label(RichText::new(&e.key).weak());
-                    let text = match &e.shape {
-                        Shape::Raw { source, text } => text.clone().unwrap_or(source.clone()),
-                        s => s
-                            .values()
-                            .iter()
-                            .map(|v| match value::Link::parse(v) {
-                                Some(l) => l.label().to_string(),
-                                None => v.clone(),
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                    };
-                    ui.add(egui::Label::new(text).wrap());
+                    ui.add(egui::Label::new(shown(&e.shape)).wrap());
                     ui.end_row();
                 }
             });

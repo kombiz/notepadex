@@ -76,7 +76,7 @@ pub fn run(app: &mut App, ctx: &egui::Context, id: i32) {
         match (is_html, part) {
             (true, _) => "Converted from HTML to Markdown",
             (false, false) => "This document is Markdown now",
-            (false, true) => "The selection is no HTML: as Markdown it is the same",
+            (false, true) => "The selection does not begin with an HTML tag: nothing to convert",
         },
     );
 }
@@ -312,7 +312,7 @@ pub const TITLE: &str = "Markdown Preview";
 
 /// The most bytes of a document that is not Markdown: it is read anew in
 /// every frame.
-const MOST_OF_OTHERS: usize = 1 << 20;
+const MOST_OF_OTHERS: usize = 200 << 10;
 
 /// How high a line of the preview is, in sizes of its font.
 const LINE_HEIGHT: f32 = 1.5;
@@ -401,7 +401,19 @@ fn to_html(text: &str) -> String {
             now: "",
         };
         let out = nex_convert::html_out::fragment(&doc, &assets, &mut Plain);
-        String::from_utf8_lossy(&out.bytes).into_owned()
+        // the properties over the text, which the preview shows as a table
+        let front = crate::front_matter::read(text);
+        let rows = front.iter().flat_map(|f| &f.entries).map(|e| {
+            let (key, value) = (&e.key, crate::note_props::shown(&e.shape));
+            let [key, value] = [key, &value].map(|s| nex_convert::esc(s));
+            format!("<tr><td>{key}</td><td>{value}</td></tr>")
+        });
+        let rows: String = rows.collect();
+        let table = match rows.is_empty() {
+            true => String::new(),
+            false => format!("<table>{rows}</table>"),
+        };
+        table + &String::from_utf8_lossy(&out.bytes)
     };
     deep(convert).unwrap_or_else(|| format!("<pre>{}</pre>", nex_convert::esc(text)))
 }
@@ -832,6 +844,11 @@ mod tests {
         ] {
             assert!(html.contains(part), "{part}: {html}");
         }
+        // the properties are copied as they are shown
+        let html = super::to_html("---\ntitle: A & B\ntags: [x, y]\n---\nBody\n");
+        let table = "<table><tr><td>title</td><td>A &amp; B</td></tr>\
+                     <tr><td>tags</td><td>x, y</td></tr></table>";
+        assert!(html.starts_with(table) && html.contains("Body"), "{html}");
         // so deep that a small stack would end the program
         let deep = format!("{}end", "> ".repeat(3000));
         assert!(super::to_html(&deep).contains("end"));
@@ -850,6 +867,8 @@ mod tests {
         // a title block is text, not only what a file says of itself
         let title = "<div><h1 class=\"title\">Keep me</h1><p class=\"author\">A</p></div>";
         assert_eq!(super::from_html(title), "# Keep me\n\nA");
+        let beside = "<div><h1 class=\"title\">Report</h1>Keep this.</div>";
+        assert_eq!(super::from_html(beside), "# Report\n\nKeep this.");
         let page = "<html><head><title>Tab</title></head><body><p>x</p></body></html>";
         assert_eq!(super::from_html(page), "x");
         // a part of a line stays one, and what is around it
