@@ -308,7 +308,7 @@ dialogs! {
 /// them from the next.
 fn about_names_the_fork(dark: bool) {
     let path = ["?", "About NotepadEX"].map(String::from);
-    let mut ui = open_entry(&path, dark).expect("? > About NotepadEX");
+    let ui = open_entry(&path, dark).expect("? > About NotepadEX");
     ui.shot("about");
     let wanted = format!("Version {}, fork", env!("CARGO_PKG_VERSION"));
     let shown: Vec<String> = ui
