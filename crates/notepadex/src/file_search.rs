@@ -414,7 +414,7 @@ mod threads {
         let at_once = len <= SMALL && len < most;
         let mut bytes = Vec::with_capacity(if len < most { whole } else { HEAD });
         read_more(file, &mut bytes, if at_once { whole } else { HEAD })?;
-        if memchr::memchr(0, &bytes[..bytes.len().min(HEAD)]).is_some() {
+        if nex_core::is_binary(&bytes[..bytes.len().min(HEAD)]) {
             return Ok(None);
         }
         if len >= most {

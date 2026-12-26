@@ -1392,8 +1392,7 @@ pub const MAX_SEARCHED: u64 = 100 * 1024 * 1024;
 /// or password-protected file.
 pub fn text_of(bytes: Vec<u8>) -> Option<String> {
     // binary files are left out, as Notepad++ does
-    let head = &bytes[..bytes.len().min(8000)];
-    if bytes.len() as u64 > MAX_SEARCHED || memchr::memchr(0, head).is_some() {
+    if bytes.len() as u64 > MAX_SEARCHED || nex_core::is_binary(&bytes) {
         return None;
     }
     // password-protected files: nothing to search without the password
@@ -1695,6 +1694,24 @@ fn search_in_browser(
         },
         move |app| end_search(app, &ctx, Status::Done, None),
     );
+}
+
+/// Whether saving a file with a UTF-16 mark would lose bytes that are not
+/// UTF-16 text, such as half a character at its end.
+pub fn is_broken_utf16(bytes: &[u8]) -> bool {
+    let marked = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    marked && {
+        let (text, encoding) = nex_core::decode(bytes);
+        nex_core::encode(&text, encoding) != bytes
+    }
+}
+
+/// Whether the file of a document is such a one. Only a UTF-16 file is read
+/// for it.
+fn loses_utf16(doc: &nex_core::Document) -> bool {
+    use nex_core::Encoding::{Utf16BeBom, Utf16LeBom};
+    matches!(doc.encoding, Utf16LeBom | Utf16BeBom)
+        && (doc.path.as_deref().and_then(crate::drives::read)).is_some_and(|b| is_broken_utf16(&b))
 }
 
 /// What Replace in Files (or in Projects) puts in, and where. None when
@@ -2314,9 +2331,7 @@ fn save_multibuffer(app: &mut App, ctx: &egui::Context, k: usize) {
     let paths: Vec<PathBuf> = mb
         .edited_files()
         .into_iter()
-        .map(|i| &mb.files[i])
-        .filter(|f| tab_of(&app.tabs, f.tab, f.path.as_ref()).is_none())
-        .filter_map(|f| f.path.clone())
+        .filter_map(|i| mb.files[i].path.clone())
         .collect();
     let ctx = ctx.clone();
     crate::platform::with_files(app, paths, move |app| save_edited(app, &ctx, k));
@@ -2335,6 +2350,7 @@ fn save_edited(app: &mut App, ctx: &egui::Context, k: usize) {
     for file in mb.edited_files() {
         let info = mb.files[file].clone();
         match tab_of(&app.tabs, info.tab, info.path.as_ref()) {
+            Some(i) if loses_utf16(&app.tabs[i].doc) => failed.push(info.name),
             Some(i) => match mb.apply_to(file, &mut app.tabs[i].doc) {
                 // a document without a file keeps the edits unsaved
                 Ok(()) if app.tabs[i].doc.path.is_none() || app.save_tab(i, false) => saved += 1,
@@ -2344,6 +2360,9 @@ fn save_edited(app: &mut App, ctx: &egui::Context, k: usize) {
             None => {
                 let ok = info.path.as_deref().is_some_and(|p| {
                     nex_core::Document::load(p).is_ok_and(|mut doc| {
+                        if loses_utf16(&doc) {
+                            return false;
+                        }
                         // the excerpts follow the file only once it is written
                         let before = mb.clone();
                         let written = mb.apply_to(file, &mut doc).is_ok() && doc.save().is_ok();
@@ -3849,6 +3868,16 @@ mod tests {
         assert!(!clear.2);
         let purge = m.iter().find(|x| x.0 == "Purge for every search").unwrap();
         assert!(!purge.2 && !purge.3);
+    }
+
+    #[test]
+    fn searches_utf16_files_but_not_binary_ones() {
+        use nex_core::Encoding;
+        for encoding in [Encoding::Utf16LeBom, Encoding::Utf16BeBom] {
+            let bytes = nex_core::encode("one naïve line", encoding);
+            assert_eq!(text_of(bytes).as_deref(), Some("one naïve line"));
+        }
+        assert_eq!(text_of(b"MZ\x90\0\x03\0\0\0one".to_vec()), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

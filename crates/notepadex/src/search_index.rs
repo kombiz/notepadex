@@ -38,9 +38,13 @@ const SAVE_EVERY: Duration = Duration::from_secs(300);
 /// An index nobody used for this long is deleted.
 const KEPT: Duration = Duration::from_secs(60 * 24 * 3600);
 
-/// How bytes become text now: other settings read other text in a file.
+/// How bytes become text now: other settings read other text in a file, and
+/// so did versions that left out files with a UTF-16 mark.
 fn decoder() -> u32 {
-    u32::from(nex_core::ansi_code_page()) | u32::from(nex_core::detects_encoding()) << 16
+    const UTF16_IS_TEXT: u32 = 1 << 17;
+    u32::from(nex_core::ansi_code_page())
+        | u32::from(nex_core::detects_encoding()) << 16
+        | UTF16_IS_TEXT
 }
 
 /// An indexed folder.

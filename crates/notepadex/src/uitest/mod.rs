@@ -75,6 +75,7 @@
 //! - `terminals` ends NotepadEX and starts it again while a shell runs.
 //! - `toolbar` puts commands on the toolbar and takes them off.
 //! - `plugin_popups` uses the lists and call tips Notepad++ plugins open.
+//! - `utf16` finds and replaces in UTF-16 files.
 //! - `umlet` makes a UMLet diagram: adds, moves, joins, types, exports.
 //! - `update` downloads a new version in the updater's window.
 //!
@@ -179,6 +180,7 @@ mod toolchains;
 mod umlet;
 mod undo_history;
 mod update;
+mod utf16;
 mod zen;
 
 use std::cell::RefCell;
