@@ -20,7 +20,10 @@ git fetch -q --depth 1 origin main
 git reset -q --hard FETCH_HEAD
 # first, so that a build that needs a newer version of this script gets it
 install -Dm755 packaging/linux/update.sh "$prefix/bin/notepadex-update"
-echo "Building main at $(git log -1 --format='%h, %cs')"
+# for ? > About NotepadEX
+NOTEPADEX_BUILD=$(git log -1 --abbrev=8 --format='%h, %cs')
+export NOTEPADEX_BUILD
+echo "Building main at $NOTEPADEX_BUILD"
 
 # The distribution's own AWS-LC would have to stay the same version.
 AWS_LC_SYS_USE_SYSTEM=0 cargo build --release --locked -p notepadex --target-dir target

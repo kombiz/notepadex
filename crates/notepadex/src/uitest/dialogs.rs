@@ -304,6 +304,36 @@ dialogs! {
     help "?",
 }
 
+/// ? > About NotepadEX tells this fork's builds from upstream's, and one of
+/// them from the next.
+fn about_names_the_fork(dark: bool) {
+    let path = ["?", "About NotepadEX"].map(String::from);
+    let mut ui = open_entry(&path, dark).expect("? > About NotepadEX");
+    ui.shot("about");
+    let wanted = format!("Version {}, fork", env!("CARGO_PKG_VERSION"));
+    let shown: Vec<String> = ui
+        .seen()
+        .into_iter()
+        .filter(|s| s.dialog.is_some())
+        .flat_map(|s| [s.label, s.value])
+        .collect();
+    assert!(shown.iter().any(|t| t.starts_with(&wanted)), "{shown:?}");
+}
+
+#[test]
+fn about_names_the_fork_light() {
+    isolated("dialogs::about_names_the_fork_light", || {
+        about_names_the_fork(false)
+    });
+}
+
+#[test]
+fn about_names_the_fork_dark() {
+    isolated("dialogs::about_names_the_fork_dark", || {
+        about_names_the_fork(true)
+    });
+}
+
 /// Every page of Preferences, in light and in dark.
 fn preferences(dark: bool) {
     let mut problems = Problems::default();
