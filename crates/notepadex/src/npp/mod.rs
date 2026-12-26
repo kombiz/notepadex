@@ -49,6 +49,8 @@ mod link;
 #[cfg(windows)]
 mod menubar;
 #[cfg(windows)]
+mod own;
+#[cfg(windows)]
 mod place;
 #[cfg(windows)]
 mod win;

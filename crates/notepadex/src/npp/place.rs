@@ -138,8 +138,8 @@ pub struct Cover {
 }
 
 pub fn register_classes() {
-    win::register_class(PANEL_CLASS, frame_proc);
-    win::register_class(PANE_CLASS, pane_proc);
+    win::register_class(PANEL_CLASS, 0, frame_proc);
+    win::register_class(PANE_CLASS, 0, pane_proc);
 }
 
 /// Whether `hwnd` is a window a panel is in.
