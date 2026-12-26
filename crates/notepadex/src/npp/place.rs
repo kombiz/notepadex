@@ -320,8 +320,7 @@ pub unsafe fn tell_here(npp: HWND, client: HWND, code: u32) {
     SendMessageW(client, WM_NOTIFY, 0, &mut nm as *mut _ as isize);
 }
 
-/// `NPPM_DMMREGASDCKDLG`: takes a plugin's panel. Hidden until the plugin
-/// shows it.
+/// `NPPM_DMMREGASDCKDLG`: takes a plugin's panel, hidden until [`show`].
 ///
 /// # Safety
 /// The plugin gave its panel's data.
@@ -402,8 +401,9 @@ pub fn show(app: &mut App, client: HWND, show: bool) {
         app.panels.show(panel);
         // seen by the plugin at once: it may look at it, or give it the
         // keyboard. The next frame puts it where it goes.
+        // (the App is reachable: the panel may ask the editor something)
         // SAFETY: the panel's window, inside a hidden one.
-        unsafe { ShowWindow(client, SW_SHOWNA) };
+        call(app, None, || unsafe { ShowWindow(client, SW_SHOWNA) });
         return;
     }
     // the plugin knows: it is not told that its panel is closed
@@ -412,13 +412,13 @@ pub fn show(app: &mut App, client: HWND, show: bool) {
     let (pane, frame) = (p.pane, p.frame);
     app.panels.close(panel);
     // SAFETY: windows of the panel.
-    unsafe {
+    call(app, None, || unsafe {
         ShowWindow(client, SW_HIDE);
         ShowWindow(pane, SW_HIDE);
         if !frame.is_null() {
             ShowWindow(frame, SW_HIDE);
         }
-    }
+    });
 }
 
 /// `NPPM_DMMUPDATEDISPINFO`: the plugin changed what the caption says.

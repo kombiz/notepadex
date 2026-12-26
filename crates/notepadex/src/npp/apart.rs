@@ -162,6 +162,7 @@ fn run(ask_at: HWND, main: HWND, pass: &str, dll: PathBuf) -> ! {
         p.npp = npp;
         p.sci = sci.to_vec();
     });
+    win::set_up_controls();
     win::hook_dialog_keys();
     let control = message_window("NotepadEXPlugin", Some(control_proc));
     CONTROL.with(|c| c.set(control));
@@ -606,6 +607,13 @@ unsafe extern "system" fn sci_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
 unsafe fn sci(view: usize, msg: u32, w: usize, l: isize) -> isize {
     if matches!(msg, SCI_GETCHARACTERPOINTER | SCI_GETRANGEPOINTER) {
         return text(view, if msg == SCI_GETRANGEPOINTER { w } else { 0 });
+    }
+    if super::sci::may_be_old(msg) {
+        let len = sci(view, SCI_GETLENGTH, 0, 0) as usize;
+        let today = |msg, l| sci(view, msg, w, l);
+        if let Some(r) = super::sci::from_old(msg, l, len, today) {
+            return r;
+        }
     }
     let mut picture = plugin(|p| {
         let picture = p.pictures.entry(view).or_default();

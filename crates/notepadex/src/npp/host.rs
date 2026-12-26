@@ -821,7 +821,14 @@ unsafe fn nppm_inner(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             let Some(data) = (l as *const DockData).as_ref() else {
                 return FALSE;
             };
+            let host = app.npp.host.as_ref();
+            let known = host.is_none_or(|h| h.panels.iter().any(|p| p.client == data.client));
             super::place::add(app, data);
+            // shown at once, as in Notepad++: some plugins (CSV Lint,
+            // MarkdownPanel) do not ask for it after this
+            if !known {
+                super::place::show(app, data.client, true);
+            }
             TRUE
         }
         NPPM_DMMSHOW | NPPM_DMMHIDE => {

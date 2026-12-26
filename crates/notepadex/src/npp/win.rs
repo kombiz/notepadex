@@ -26,6 +26,10 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
 };
+use windows_sys::Win32::UI::Controls::{
+    InitCommonControlsEx, ICC_BAR_CLASSES, ICC_COOL_CLASSES, ICC_USEREX_CLASSES, ICC_WIN95_CLASSES,
+    INITCOMMONCONTROLSEX,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -713,11 +717,23 @@ fn item_name(name: &[u16]) -> String {
 
 pub const SCI_CLASS: &str = "Scintilla";
 
+/// Plugins use the controls that Notepad++'s own toolbar and dialogs set
+/// up: NppFTP makes a rebar without asking for it.
+pub fn set_up_controls() {
+    let controls = INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_WIN95_CLASSES | ICC_COOL_CLASSES | ICC_BAR_CLASSES | ICC_USEREX_CLASSES,
+    };
+    // SAFETY: a structure that lives for the call.
+    unsafe { InitCommonControlsEx(&controls) };
+}
+
 impl Host {
     /// Makes the windows plugins talk to, on the main window `npp`.
     fn new(npp: HWND) -> Host {
         register_class(SCI_CLASS, sci_proc);
         place::register_classes();
+        set_up_controls();
         let sci = [0usize, 1].map(|view| window(SCI_CLASS, WS_CHILD | WS_CLIPSIBLINGS, npp, view));
         // SAFETY: windows of the host; the empty region is theirs.
         for w in sci {

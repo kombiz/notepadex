@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 /// `SCI_GETTEXTRANGE` and `SCI_FINDTEXT`: gone from the headers of
 /// Notepad++ 8.4 but still sent by older plugins. Since Notepad++ 8.3 their
 /// positions are pointer sized, the same layout as the "FULL" messages.
+/// Plugins built before that have [`OldRange`].
 pub const SCI_GETTEXTRANGE: u32 = 2162;
 pub const SCI_FINDTEXT: u32 = 2150;
 
@@ -50,6 +51,97 @@ pub struct TextToFind {
     pub chrg: CharacterRange,
     pub text: *const u8,
     pub found: CharacterRange,
+}
+
+/// [`TextRange`] as plugins built before Notepad++ 8.3 have it (DoxyIt):
+/// positions of 32 bits. Notepad++ itself fails on these.
+#[repr(C)]
+pub struct OldRange {
+    pub cp_min: i32,
+    pub cp_max: i32,
+    pub text: *mut u8,
+}
+
+/// The same for [`TextToFind`].
+#[repr(C)]
+pub struct OldFind {
+    pub range: OldRange,
+    pub found: [i32; 2],
+}
+
+impl OldRange {
+    fn chrg(&self) -> CharacterRange {
+        CharacterRange {
+            cp_min: self.cp_min as isize,
+            cp_max: self.cp_max as isize,
+        }
+    }
+}
+
+/// Whether the structure at `l` starts with an [`OldRange`]. Read as the
+/// one of today, its two positions are one number far beyond a document of
+/// `len` bytes, or a negative one, and the pointer to its text is in the
+/// place of the second. An old range that ends at 0 (a search back to the
+/// start) has a first number of today, but the second is then an address:
+/// no document is that long.
+///
+/// # Safety
+/// `l` points at a [`TextRange`], a [`TextToFind`] or one of the old ones.
+unsafe fn is_old_range(l: isize, len: usize) -> bool {
+    if cfg!(not(target_pointer_width = "64")) {
+        return false;
+    }
+    let [first, second] = *(l as *const [i64; 2]);
+    // memory of a program is from 64 KB to 2^47
+    let pointer = (0x1_0000..1 << 47).contains(&second);
+    let beyond = first >> 32 != 0 && first > len as i64;
+    // an end of -1 over a position
+    let open = first < 0 && first as i32 >= 0;
+    // (an address below 4 GB could be a position, and is taken for one)
+    let to_start = (0..=len as i64).contains(&first) && second >> 32 != 0 && second > len as i64;
+    pointer && (beyond || open || to_start)
+}
+
+/// Whether [`from_old`] is to look at message `msg`.
+pub fn may_be_old(msg: u32) -> bool {
+    matches!(msg, SCI_GETTEXTRANGE | SCI_FINDTEXT)
+}
+
+/// The message `msg` when it has a structure from before Notepad++ 8.3:
+/// `send` gets it with one of today (its number, and its `l`), and what that
+/// found goes into the old one. None for any other message. `len` is the
+/// length of the document in bytes.
+///
+/// # Safety
+/// `l` is what the plugin sent with `msg`.
+pub unsafe fn from_old(
+    msg: u32,
+    l: isize,
+    len: usize,
+    send: impl FnOnce(u32, isize) -> isize,
+) -> Option<isize> {
+    if !may_be_old(msg) || l == 0 || !is_old_range(l, len) {
+        return None;
+    }
+    if msg == SCI_GETTEXTRANGE {
+        let old = &*(l as *const OldRange);
+        let mut new = TextRange {
+            chrg: old.chrg(),
+            text: old.text,
+        };
+        return Some(send(SCI_GETTEXTRANGEFULL, &raw mut new as isize));
+    }
+    let old = &mut *(l as *mut OldFind);
+    let mut new = TextToFind {
+        chrg: old.range.chrg(),
+        text: old.range.text,
+        found: CharacterRange::default(),
+    };
+    let at = send(SCI_FINDTEXTFULL, &raw mut new as isize);
+    if at != -1 {
+        old.found = [new.found.cp_min as i32, new.found.cp_max as i32];
+    }
+    Some(at)
 }
 
 /// How a plugin drew an indicator (`SCI_INDICSETSTYLE`, `SCI_INDICSETFORE`).
@@ -1225,6 +1317,13 @@ impl Sci<'_> {
         // completion lists and call tips, and the keys they take
         if let Some(r) = self.popup_message(msg, w, l) {
             return r;
+        }
+        if may_be_old(msg) {
+            let len = self.len();
+            let today = |msg, l| self.message(msg, w, l, effects);
+            if let Some(r) = from_old(msg, l, len, today) {
+                return r;
+            }
         }
         let wi = w as isize;
         match msg {
@@ -2697,6 +2796,14 @@ mod tests {
             if !wire::passes(true, msg) {
                 return self.direct(msg, w, l);
             }
+            if may_be_old(msg) {
+                let len = self.direct(SCI_GETLENGTH, 0, 0) as usize;
+                let today = |msg, l| self.send(msg, w, l);
+                // SAFETY: the structures of the tests.
+                if let Some(r) = unsafe { from_old(msg, l, len, today) } {
+                    return r;
+                }
+            }
             self.picture.see(msg, w);
             let picture = self.picture.bytes();
             unsafe {
@@ -2867,6 +2974,74 @@ mod tests {
             ),
             -1
         );
+    }
+
+    /// DoxyIt 0.4.4, built before Notepad++ 8.3, sends these.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn text_ranges_of_old_plugins() {
+        // in a process of its own, and in this one
+        for send in [Fixture::send, Fixture::direct] {
+            old_ranges(send);
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    fn old_ranges(send: fn(&mut Fixture, u32, usize, isize) -> isize) {
+        let mut f = Fixture::new("one $(two) three");
+        let mut buf = vec![0u8; 24];
+        for (min, max, text) in [(0, 3, "one"), (4, 10, "$(two)"), (11, -1, "three")] {
+            let mut tr = OldRange {
+                cp_min: min,
+                cp_max: max,
+                text: buf.as_mut_ptr(),
+            };
+            let n = send(&mut f, SCI_GETTEXTRANGE, 0, &mut tr as *mut _ as isize);
+            assert_eq!(n, text.len() as isize);
+            assert_eq!(&buf[..=text.len()], format!("{text}\0").as_bytes());
+        }
+        let mut needle = *b"$(\0";
+        let mut ft = OldFind {
+            range: OldRange {
+                cp_min: 0,
+                cp_max: 16,
+                text: needle.as_mut_ptr(),
+            },
+            found: [0, 0],
+        };
+        assert_eq!(send(&mut f, SCI_FINDTEXT, 0, &mut ft as *mut _ as isize), 4);
+        assert_eq!(ft.found, [4, 6]);
+        ft.range.cp_min = 5;
+        assert_eq!(
+            send(&mut f, SCI_FINDTEXT, 0, &mut ft as *mut _ as isize),
+            -1
+        );
+        // back to the start of the text
+        ft.range.cp_min = 16;
+        ft.range.cp_max = 0;
+        ft.found = [0, 0];
+        assert_eq!(send(&mut f, SCI_FINDTEXT, 0, &mut ft as *mut _ as isize), 4);
+        assert_eq!(ft.found, [4, 6]);
+        // nothing at the start
+        let mut tr = OldRange {
+            cp_min: 0,
+            cp_max: 0,
+            text: buf.as_mut_ptr(),
+        };
+        let n = send(&mut f, SCI_GETTEXTRANGE, 0, &mut tr as *mut _ as isize);
+        assert_eq!((n, buf[0]), (0, 0));
+        // the layout of today with the same messages
+        for (min, max) in [(0, 3), (-2, 3), (0, -1), (0, isize::MAX), (-2, 1 << 20)] {
+            let mut tr = TextRange {
+                chrg: CharacterRange {
+                    cp_min: min,
+                    cp_max: max,
+                },
+                text: buf.as_mut_ptr(),
+            };
+            let n = send(&mut f, SCI_GETTEXTRANGE, 0, &mut tr as *mut _ as isize);
+            assert_eq!(n, if max == 3 { 3 } else { 16 });
+        }
     }
 
     #[test]
