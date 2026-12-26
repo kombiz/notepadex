@@ -5239,6 +5239,12 @@ impl App {
                     }
                     let index = self.active.min(self.tabs.len() - 1);
                     self.guarded_pane(ui, index, commands);
+                    // (nothing to scroll together)
+                    self.views.side_by_side.clear();
+                    self.views.last_left = None;
+                    for tab in &mut self.tabs {
+                        tab.view.scroll_to_left = None;
+                    }
                     return;
                 }
                 // the views side by side and one above the other, with
@@ -5321,13 +5327,51 @@ impl App {
                             let Some(o) = crate::views::shown_in(self, w).filter(|_| w != v) else {
                                 continue;
                             };
+                            // the two sides of a comparison stay together
+                            if self.compares.contains_key(&self.tabs[o].id) {
+                                continue;
+                            }
                             let t = self.tabs[o].view.visible_lines.0 as isize;
                             let to = (t + top as isize - last as isize).max(0) as usize;
+                            // (an animation would be behind at the next line)
                             self.tabs[o].view.scroll_to_line = Some(to);
+                            self.tabs[o].view.scroll_at_once = true;
+                            ctx.request_repaint();
                         }
                     }
                 }
                 self.views.last_top = Some((self.tabs[focused].id, top));
+                // View > Synchronize Horizontal Scrolling: at the distance
+                // they had when it was turned on
+                let shown: Vec<usize> = crate::views::view_ids(self)
+                    .into_iter()
+                    .filter_map(|w| crate::views::shown_in(self, w))
+                    .collect();
+                let ids = shown.iter().map(|&i| self.tabs[i].id).collect();
+                for tab in &mut self.tabs {
+                    // (left over where no text editor took it)
+                    tab.view.scroll_to_left = None;
+                }
+                if self.views.side_by_side != ids {
+                    // other documents: from where they are now
+                    self.views.side_by_side = ids;
+                    for &i in &shown {
+                        self.tabs[i].view.sync_left = self.tabs[i].view.scroll_left;
+                    }
+                }
+                let (id, view) = (self.tabs[focused].id, &self.tabs[focused].view);
+                let (left, moved) = (view.scroll_left, view.scroll_left - view.sync_left);
+                let last = self.views.last_left.replace((id, left));
+                if self.sync_scroll.1 && last.is_some_and(|(i, l)| i == id && l != left) {
+                    for i in shown.into_iter().filter(|&i| i != focused) {
+                        if self.compares.contains_key(&self.tabs[i].id) {
+                            continue;
+                        }
+                        let other = &mut self.tabs[i].view;
+                        other.scroll_to_left = Some(other.sync_left + moved);
+                        ctx.request_repaint();
+                    }
+                }
             });
         // a file or folder of the Explorer dropped on the editor
         crate::drag_open::over_editor(self, ctx);

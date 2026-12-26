@@ -64,6 +64,8 @@ pub struct ViewState {
     pub visible_lines: (usize, usize),
     /// Scroll so that this line is at the top (the Document Map asks).
     pub scroll_to_line: Option<usize>,
+    /// The same at once, without an animation: it follows another view.
+    pub scroll_at_once: bool,
     /// Columns per row while View > Word wrap is on (set every frame).
     pub wrap_cols: Option<usize>,
     /// Columns that fit in the text area (set every frame; Split Lines
@@ -219,6 +221,14 @@ pub struct ViewState {
     pub scroll_top: f32,
     /// Typewriter Mode, as drawn last.
     pub typewriter: Typewriter,
+    /// How far the text is scrolled sideways, in columns, and where to
+    /// scroll it to next.
+    pub scroll_left: f32,
+    pub scroll_to_left: Option<f32>,
+    /// `scroll_left` when View > Synchronize Horizontal Scrolling was
+    /// turned on or the document came into view: the views keep this
+    /// distance.
+    pub sync_left: f32,
     /// A side of View > Compare: its gaps and colours, and how far it is
     /// scrolled (crate::compare, set before each frame).
     pub compare: Option<crate::compare::SideView>,
@@ -2852,14 +2862,31 @@ fn show_editor(
     // others changed lines above the first one shown (crate::collab): the
     // text on screen stays where it is
     let shift = std::mem::take(&mut view.shift_lines);
+    // the room the scroll bars take
+    let bar = |shown: bool| match shown && !pf.zen {
+        true => ui.spacing().scroll.allocated_width(),
+        false => 0.0,
+    };
+    let now = std::mem::take(&mut view.scroll_at_once);
+    let at_once = scroll_to.filter(|_| now);
+    let scroll_to = scroll_to.filter(|_| at_once.is_none());
     if let Some(row) = view.map.scroll_to.take() {
         area = area.vertical_scroll_offset(above + row * row_h);
+    } else if let Some(row) = at_once {
+        let below = bar(!lay.is_wrapped() && content_w > outer.width());
+        let end = (content_h - (outer.height() - below)).max(0.0);
+        area = area.vertical_scroll_offset((above + row as f32 * row_h).min(end));
     } else if moved != 0.0 || shift != 0 && scroll_to.is_none() {
         let to = view.scroll_top + moved + shift as f32 * row_h;
         area = area.vertical_scroll_offset(to.max(0.0));
     }
     if pf.zen {
         area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    }
+    if let Some(left) = view.scroll_to_left.take().filter(|_| !lay.is_wrapped()) {
+        // (no further than the text goes: egui would draw one frame there)
+        let end = (content_w - (outer.width() - bar(content_h > outer.height()))).max(0.0);
+        area = area.horizontal_scroll_offset((left * char_w).clamp(0.0, end));
     }
     // the two sides of a comparison scroll together
     if let Some(c) = &mut view.compare {
@@ -2875,6 +2902,7 @@ fn show_editor(
             content_h.max(viewport.height()),
         ));
         view.scroll_top = viewport.top();
+        view.scroll_left = viewport.left() / char_w;
         if let Some(c) = &mut view.compare {
             c.drawn = viewport.min.to_vec2();
         }
@@ -2944,7 +2972,18 @@ fn show_editor(
             // top: without it the line before would show its last pixels
             // and count as the first line shown
             let y = origin.y + row as f32 * row_h + ui.spacing().item_spacing.y;
-            let target = Rect::from_min_size(pos2(origin.x, y), vec2(1.0, viewport.height()));
+            // sideways the text stays where it is, or goes to the caret
+            let mut left = viewport.left();
+            if let Some((_, col)) = reveal {
+                let (caret, room) = (text_left + col as f32 * char_w, 4.0 * char_w);
+                if caret < left + gutter_w + room {
+                    left = (caret - text_left - room).max(0.0);
+                } else if caret > viewport.right() - side_w - room {
+                    left = caret + side_w + room - viewport.width();
+                }
+            }
+            let x = origin.x + left + ui.spacing().item_spacing.x;
+            let target = Rect::from_min_size(pos2(x, y), viewport.size());
             ui.scroll_to_rect(target, Some(egui::Align::TOP));
         }
 
