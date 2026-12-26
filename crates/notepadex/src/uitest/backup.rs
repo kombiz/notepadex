@@ -258,6 +258,8 @@ fn wait(ui: &mut Ui, text: &str) {
         std::thread::sleep(Duration::from_millis(20));
         ui.settle();
     }
+    // a window that grew with the text is in its place one frame later
+    ui.settle();
 }
 
 fn type_into(ui: &mut Ui, field: usize, text: &str) {

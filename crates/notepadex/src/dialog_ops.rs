@@ -817,7 +817,7 @@ pub fn debug_info(app: &App, ctx: &egui::Context) -> String {
     let mut s = format!(
         "{} v{}   ({bits})\n",
         crate::app::APP_NAME,
-        env!("CARGO_PKG_VERSION")
+        crate::dialogs::version_text()
     );
     #[cfg(not(target_arch = "wasm32"))]
     {

@@ -19,7 +19,9 @@ What comes next: [.plan/V1.md](.plan/V1.md). What is in the way:
 | `main` | What people run. Gets `develop` by pull request, never a commit of its own. |
 
 Upstream's own branch is `upstream/develop`. Its news come in with a task branch
-that merges it.
+that merges it. Upstream leaves the version in `Cargo.toml` behind, so write the
+release that came in there: `.github/scripts/stamp-version.sh 0.6.9`. **? > About
+NotepadEX** shows it, with the commit in a build by `packaging/linux/update.sh`.
 
 Always name the fork in `gh` commands: `-R kombiz/notepadex`, or as the argument
 where there is no `-R`, as in `gh repo view kombiz/notepadex`. In a clone with

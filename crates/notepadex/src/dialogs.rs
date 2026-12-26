@@ -1510,6 +1510,16 @@ fn about_dialog(which: About) -> Dialog {
     d
 }
 
+/// "0.6.9, fork 316c4926, 2026-12-25": upstream's release that is in this fork,
+/// and what `packaging/linux/update.sh` built. Other builds do not know their
+/// commit and say only that they are the fork's.
+pub fn version_text() -> String {
+    let build = option_env!("NOTEPADEX_BUILD").unwrap_or_default();
+    format!("{}, fork {build}", env!("CARGO_PKG_VERSION"))
+        .trim_end()
+        .to_string()
+}
+
 fn show_about(app: &mut App, ctx: &egui::Context) {
     for which in About::ALL {
         let i = which as usize;
@@ -1520,10 +1530,7 @@ fn show_about(app: &mut App, ctx: &egui::Context) {
         let mut open = true;
         let mut state = DialogState::default();
         if which == About::NotepadEx {
-            state.set_text(
-                "IDC_BUILD_DATETIME",
-                format!("Version {}", env!("CARGO_PKG_VERSION")),
-            );
+            state.set_text("IDC_BUILD_DATETIME", format!("Version {}", version_text()));
             let bits = if cfg!(target_pointer_width = "64") {
                 "(64-bit)"
             } else {
