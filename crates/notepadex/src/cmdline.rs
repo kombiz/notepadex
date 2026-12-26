@@ -522,16 +522,10 @@ fn apply_to_tab(app: &mut App, o: &Options, i: usize) {
         let id = app.tabs[i].id;
         app.lsp.chosen.insert(id, l);
     }
+    let monitoring = o.monitor && app.start_monitoring(i);
     let tab = &mut app.tabs[i];
     if o.read_only || o.full_read_only.is_some() {
         tab.view.read_only = true;
-    }
-    if o.monitor {
-        if let Some(path) = tab.doc.path.clone() {
-            tab.view.monitoring = true;
-            tab.view.read_only = true;
-            tab.view.monitor_stamp = crate::drives::stamp(&path);
-        }
     }
     if tab.doc.is_outside() {
         use crate::huge_view::Place;
@@ -540,7 +534,7 @@ fn apply_to_tab(app: &mut App, o: &Options, i: usize) {
         } else if o.line.is_some() || o.column.is_some() {
             let line = o.line.unwrap_or(1).max(1) - 1;
             Place::Line(line as u64, o.column.unwrap_or(1).max(1) - 1)
-        } else if o.monitor {
+        } else if monitoring {
             Place::End
         } else {
             return;
@@ -566,7 +560,7 @@ fn apply_to_tab(app: &mut App, o: &Options, i: usize) {
             .chars()
             .count();
         Some(start + (o.column.unwrap_or(1) - 1).min(len))
-    } else if o.monitor {
+    } else if monitoring {
         Some(doc.len_chars())
     } else {
         None

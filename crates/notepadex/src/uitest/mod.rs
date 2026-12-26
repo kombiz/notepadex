@@ -42,6 +42,7 @@
 //! - `away` locks NotepadEX, and looks for what still shows of the files.
 //! - `master_password` sets, enters, changes, removes and forgets the master
 //!   password.
+//! - `monitoring` follows files, but not over unsaved changes.
 //! - `motion` turns the animations off, and looks for any left.
 //! - `notes_media` writes by hand and records audio in a note.
 //! - `next_edit` takes the edits predicted by a stand-in for Ollama.
@@ -137,6 +138,7 @@ mod macros;
 mod many;
 mod master_password;
 mod menus;
+mod monitoring;
 mod motion;
 mod next_edit;
 mod note_links;

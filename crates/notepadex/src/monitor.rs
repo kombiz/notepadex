@@ -100,8 +100,9 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
     let questions: Vec<Question> = app
         .tabs
         .iter()
-        // the log viewer follows the file itself
+        // the log viewer follows the file itself, and changes are not lost
         .filter(|t| t.view.monitoring && !t.doc.is_outside() && !logs.is_on(t.id))
+        .filter(|t| !t.doc.is_dirty())
         .filter_map(|t| {
             Some(Question {
                 tab: t.id,
