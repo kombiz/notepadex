@@ -5,7 +5,7 @@ members = ["crates/nex-rc", "crates/nex-cell", "crates/nex-redraw", "crates/nex-
 exclude = ["plugins", "crates/nex-db/vendor/tiberius", "crates/notepadex/vendor/egui_commonmark", "crates/notepadex/vendor/egui_commonmark_backend"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.9"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/iairu/notepadex"
