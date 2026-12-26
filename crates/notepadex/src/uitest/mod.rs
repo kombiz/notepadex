@@ -56,6 +56,7 @@
 //! - `quick_note` adds notes to the daily note, the Scratchpad and the tasks.
 //! - `reminders` waits until tasks are due, and answers the notifications.
 //! - `replace_files` replaces in files, and undoes it.
+//! - `replace_open` replaces in documents that are open.
 //! - `robot` uses the program at random, kills it, and looks for lost text.
 //! - `restricted` runs a task that reads other files, in Restricted Mode.
 //! - `saving` types, closes and fails while a file is being written.
@@ -155,6 +156,7 @@ mod quick_note;
 mod raster;
 mod reminders;
 mod replace_files;
+mod replace_open;
 mod resting;
 #[cfg(unix)]
 mod restricted;

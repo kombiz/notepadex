@@ -683,6 +683,12 @@ fn real(path: &Path) -> PathBuf {
     nex_core::wsl::normalize(&path)
 }
 
+/// The same on the window's thread, which does not wait for a drive that
+/// does not answer.
+fn real_now(path: &Path) -> PathBuf {
+    nex_core::wsl::normalize(&crate::drives::real(path))
+}
+
 /// Whether the file's attributes or permissions forbid changing it.
 fn write_protected(path: &Path) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
@@ -706,11 +712,18 @@ fn file_name(path: &Path) -> String {
 
 impl Opened {
     fn new(app: &App) -> Opened {
-        let docs: HashMap<_, _> = app
-            .tabs
-            .iter()
-            .filter(|t| !t.split.shadow)
-            .filter_map(|t| {
+        // (Save As and sessions keep a path as it was given; of two tabs with
+        // one file, the one that names it so counts, or else the first, as
+        // in `tab_with`: the last one put in the map stays)
+        let tabs = app.tabs.iter().filter(|t| !t.split.shadow);
+        let mut tabs: Vec<_> = tabs
+            .filter_map(|t| Some((t, real_now(t.doc.path.as_deref()?))))
+            .collect();
+        tabs.reverse();
+        tabs.sort_by_key(|(t, real)| t.doc.path.as_ref() == Some(real));
+        let docs: HashMap<_, _> = tabs
+            .into_iter()
+            .map(|(t, real)| {
                 let text = if t.doc.is_outside() {
                     Err(("it is open as a huge file", String::new()))
                 } else if t.view.read_only {
@@ -718,10 +731,13 @@ impl Opened {
                 } else {
                     Ok(t.doc.text())
                 };
-                Some((t.doc.path.clone()?, text))
+                (real, text)
             })
             .collect();
-        let names = docs.keys().map(|p| file_name(p)).collect();
+        // by the name of a link too
+        let given = app.tabs.iter().filter_map(|t| t.doc.path.as_deref());
+        let real = docs.keys().map(PathBuf::as_path);
+        let names = real.chain(given).map(file_name).collect();
         Opened { docs, names }
     }
 }
@@ -1003,16 +1019,45 @@ fn undone(u: Undo, bytes: std::io::Result<Vec<u8>>) -> Msg {
 
 // ----- open documents -------------------------------------------------------
 
-fn tab_with<'a>(app: &'a mut App, path: &Path) -> Option<&'a mut crate::app::Tab> {
-    app.tabs
-        .iter_mut()
-        .find(|t| !t.split.shadow && t.doc.path.as_deref() == Some(path))
+/// The tabs by the real names of their files, asked for once for all the
+/// files of a run.
+fn real_names(app: &App) -> HashMap<PathBuf, u64> {
+    let mut names = HashMap::new();
+    for t in app.tabs.iter().filter(|t| !t.split.shadow) {
+        if let Some(path) = &t.doc.path {
+            names.entry(real_now(path)).or_insert(t.id);
+        }
+    }
+    names
+}
+
+fn tab_with<'a>(
+    app: &'a mut App,
+    names: &HashMap<PathBuf, u64>,
+    path: &Path,
+) -> Option<&'a mut crate::app::Tab> {
+    let mut tabs = app.tabs.iter().filter(|t| !t.split.shadow);
+    let id = tabs
+        .find(|t| t.doc.path.as_deref() == Some(path))
+        .map(|t| t.id)
+        .or_else(|| names.get(path).copied())?;
+    app.tabs.iter_mut().find(|t| t.id == id)
 }
 
 /// The tab where `u` is to be taken back.
-fn tab_of<'a>(app: &'a mut App, u: &Undo) -> Option<&'a mut crate::app::Tab> {
+fn tab_of<'a>(
+    app: &'a mut App,
+    names: &HashMap<PathBuf, u64>,
+    u: &Undo,
+) -> Option<&'a mut crate::app::Tab> {
     if !u.path.as_os_str().is_empty() {
-        return tab_with(app, &u.path);
+        // one made in a tab has the name the tab had, and the file may be open
+        // by another now. (A file on disk has its real one: the disk is not
+        // asked again for each.)
+        let here = |t: &crate::app::Tab| t.doc.path.as_ref() == Some(&u.path);
+        let ask = u.encoding.is_none() && !names.is_empty() && !app.tabs.iter().any(here);
+        let real = ask.then(|| real_now(&u.path));
+        return tab_with(app, names, real.as_deref().unwrap_or(&u.path));
     }
     let Some((id, _)) = u.tab else {
         // after a restart it is known by its text
@@ -1804,9 +1849,10 @@ fn replace(app: &mut App, ctx: &egui::Context) {
     let mut on_disk = Vec::new();
     // the log may wait for the credential store: in the background
     let mut in_tabs = Vec::new();
+    let names = real_names(app);
     for f in files.into_iter().filter(|f| f.ticked() > 0) {
         // it may have been opened or closed since the search
-        match tab_with(app, &f.path).map(|tab| change_tab(tab, &f, &job)) {
+        match tab_with(app, &names, &f.path).map(|tab| change_tab(tab, &f, &job)) {
             Some(Ok(undo)) => {
                 let undo = undo.numbered(log.number());
                 in_tabs.push(undo.clone());
@@ -1904,8 +1950,9 @@ fn undo(app: &mut App, ctx: &egui::Context) {
         structural: step.structural,
     });
     let mut on_disk = Vec::new();
+    let names = real_names(app);
     for u in step.files {
-        match tab_of(app, &u).map(|tab| undo_tab(tab, &u)) {
+        match tab_of(app, &names, &u).map(|tab| undo_tab(tab, &u)) {
             Some(Ok(())) => {
                 app.replace_files.in_editor += 1;
                 handle(&mut app.replace_files, Msg::Undone);
