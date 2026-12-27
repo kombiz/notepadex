@@ -134,34 +134,57 @@ fn back_after_a_crash() {
     });
 }
 
-/// The window sees its own save on the disk before it knows that the save is
-/// done: that is no change of another program, and nobody is asked.
+/// Types and saves, up to the moment when the disk has the new file and the
+/// window does not know yet that the save is done.
+fn written_unseen(name: &str) -> (Ui, PathBuf, egui::Context) {
+    let (mut ui, file) = start(name);
+    let ctx = ui.h.ctx.clone();
+    crate::file_watch::look_now(ui.app(), &ctx);
+    ui.type_text("typed ");
+    assert!(crate::huge_view::save(ui.app(), 0, false));
+    let began = Instant::now();
+    // (Windows may refuse to read it while it is replaced)
+    let is_written = || std::fs::read_to_string(&file).is_ok_and(|t| t.starts_with("typed "));
+    while !is_written() {
+        assert!(began.elapsed() < Duration::from_secs(60), "written");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (ui, file, ctx)
+}
+
+fn taken(ui: &mut Ui) {
+    until(ui, "saved", |ui| !crate::huge_view::saving(ui.app(), 0));
+}
+
+/// That is no change of another program, and nobody is asked: the question
+/// would take what is typed.
 #[test]
 fn its_own_save_is_no_change() {
     super::isolated("huge_edits::its_own_save_is_no_change", || {
-        let (mut ui, file) = start("own.txt");
-        let ctx = ui.h.ctx.clone();
-        crate::file_watch::look_now(ui.app(), &ctx);
-        ui.type_text("typed ");
-        assert!(crate::huge_view::save(ui.app(), 0, false));
-        let began = Instant::now();
-        while !text(&file).starts_with("typed ") {
-            assert!(began.elapsed() < Duration::from_secs(60), "written");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let (mut ui, _, ctx) = written_unseen("own.txt");
         crate::file_watch::look_now(ui.app(), &ctx);
         assert!(!ui.app().watch.is_asking(), "its own save");
-        until(&mut ui, "saved", |ui| {
-            !crate::huge_view::saving(ui.app(), 0)
-        });
+        taken(&mut ui);
+        crate::file_watch::look_now(ui.app(), &ctx);
+        assert!(!ui.app().watch.is_asking(), "its own save, later");
         ui.type_text("again ");
         assert_eq!(rows(&mut ui)[0], "typed again 0123456789");
+    });
+}
 
-        // that of another program is still seen
-        save(&mut ui);
-        std::fs::write(&file, "other\n").unwrap();
+/// But what another program does in that moment is asked about.
+#[test]
+fn a_change_right_after_a_save_is_seen() {
+    super::isolated("huge_edits::a_change_right_after_a_save_is_seen", || {
+        let (mut ui, file, ctx) = written_unseen("other.txt");
+        // (in the place of the file, as many programs save)
+        let new = file.with_extension("new");
+        std::fs::write(&new, "other\n").unwrap();
+        std::fs::rename(&new, &file).unwrap();
+        taken(&mut ui);
         crate::file_watch::look_now(ui.app(), &ctx);
         assert!(ui.app().watch.is_asking());
+        assert_eq!(text(&file), "other\n");
     });
 }
 

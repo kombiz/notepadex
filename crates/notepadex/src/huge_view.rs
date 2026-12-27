@@ -1326,8 +1326,12 @@ fn saved_file(
     let Some(mut v) = app.huge.views.remove(&id) else {
         return;
     };
+    // how the file was when it was written: another program can have changed
+    // it since, and that is asked about
+    let mut wrote = None;
     match saved {
         Saved::Done => {
+            wrote = stamp;
             if let Ok(d) = &mut v.doc {
                 d.mark_saved(state, &path, stamp);
             }
@@ -1356,7 +1360,10 @@ fn saved_file(
     app.tabs[index].doc.path = Some(path.clone());
     // it stays on demand when it became smaller than that
     app.huge.on_demand.insert(path.clone());
-    app.watch.synced(id, path);
+    match wrote {
+        Some(stamp) => app.watch.wrote(id, path, Some(stamp)),
+        None => app.watch.synced(id, path),
+    }
     crate::sftp::saved(app, index);
     app.notify(ctx, "Saved");
 }

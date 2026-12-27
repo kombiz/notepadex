@@ -541,6 +541,8 @@ fn looks_at(app: &App, i: usize) -> bool {
 /// Looks at the files now, and does what is to be done about them.
 #[cfg(test)]
 pub fn look_now(app: &mut App, ctx: &egui::Context) {
+    // (an answer that is on its way is of an earlier look)
+    app.watch.looking = Default::default();
     app.watch.next = 0.0;
     frame(app, ctx);
     // the answers of the threads, as `frame` takes them
