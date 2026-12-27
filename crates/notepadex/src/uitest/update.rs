@@ -94,11 +94,16 @@ fn a_fork_offers_no_release() {
         assert_eq!(cfg!(target_os = "linux"), shows(&ui, "notepadex-update"));
         ui.shot("update-fork");
 
+        testing::put_failed();
+        testing::by_itself(ui.app(), &ctx);
+        assert!(!testing::is_busy(ui.app()), "an old update is offered");
         testing::put_ready();
+        assert_eq!(testing::helper(), Some(1));
         super::take_outside();
         for choice in 0..3 {
             let page = ui.app().dialogs.preference_page_mut("MISC.");
             page.selected.insert("IDC_COMBO_AUTOUPDATE".into(), choice);
+            assert_eq!(testing::mode(ui.app()), 0);
             crate::update::on_exit(ui.app());
             let asked = super::take_outside();
             assert!(!asked.iter().any(|a| a == "update"), "{asked:?}");

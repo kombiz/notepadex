@@ -86,6 +86,33 @@ pub fn is_busy(app: &App) -> bool {
     app.updater.desktop.busy()
 }
 
+/// What the updater does by itself in a release build.
+pub fn by_itself(app: &mut App, ctx: &egui::Context) {
+    desktop::by_itself(app, ctx);
+}
+
+/// The auto-updater's entry that counts; 0 is off.
+pub fn mode(app: &App) -> usize {
+    desktop::mode(app)
+}
+
+/// The helper's exit code when it is to update this program.
+pub fn helper() -> Option<i32> {
+    desktop::help(["--finish-update".into(), "notepadex".into()].into_iter())
+}
+
+/// An update that was tried earlier and failed.
+pub fn put_failed() {
+    Stored::edit(|s| {
+        s.installing = Some(VERSION.into());
+        s.latest = Some(Release {
+            version: VERSION.into(),
+            page: crate::view_ops::RELEASES.into(),
+            packages: Vec::new(),
+        });
+    });
+}
+
 /// A package that was downloaded earlier, by the user's wish.
 pub fn put_ready() {
     Stored::edit(|s| {

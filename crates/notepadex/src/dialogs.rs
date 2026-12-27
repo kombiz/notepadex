@@ -1505,7 +1505,7 @@ fn about_dialog(which: About) -> Dialog {
             c.styles.push("SS_NOTIFY".into());
         } else if c.id_name == "IDC_BUILD_DATETIME" {
             // Notepad++'s ends outside of the window: the date was cut off
-            (c.x, c.w) = (110, 155);
+            (c.x, c.w) = (40, 225);
         } else if c.kind == ControlKind::GroupBox {
             c.text = page.licence_title.to_string();
         }
