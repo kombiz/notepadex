@@ -30,6 +30,26 @@ The files that the container makes in these folders can belong to root afterward
 - Test with a real click in the Plugins menu. The hook `NOTEPADEX_PLUGIN_RUN` redraws without a stop, and dialogs stay hidden.
 - Good test plugins: AnalysePlugin, CSV Lint, MarkdownPanel, NppFTP, DSpellCheck (Settings), DoxyIt (Comment File), Python Script.
 - Known gap: the column colours of CSV Lint. They need `NPPM_CREATELEXER`, which `npp/host.rs` answers with 0.
+- A new settings folder starts with a welcome window over everything. Set `NOTEPADEX_COMMANDS=x` to leave it out.
+- Over RDP, look where Windows sees the pointer (`GetCursorPos`) before you call a click lost.
+
+## Result of 2026-12-27
+
+Windows 11 Pro (10.0.26200), a virtual machine without a graphics driver, Notepad++ 8.9.9.1 as the control, a new settings folder for each start, real clicks. The build is the zip of [run 52065648236](https://github.com/kombiz/notepadex/actions/runs/52065648236), made of the same files as `main` at `8fd86082`.
+
+"As it comes" is the place that NotepadEX chooses: AnalysePlugin and Python Script run inside, the others in a process of their own. "Run Separately" was chosen for each of them in the second round.
+
+| Plugin | Version | What was done | As it comes | Run Separately | What is missing |
+| --- | --- | --- | --- | --- | --- |
+| AnalysePlugin | 1.13.49.0 | Add a pattern, search | Works | Works in part | Separately, the list of results stays empty |
+| CSV Lint | 0.4.9.1 | Detect the columns, validate | Works | Works | The columns are found only after a click on "Detect columns"; no column colours |
+| MarkdownPanel | 0.9.3 | Show the panel, type | Works | Works | The panel was empty before #46 |
+| NppFTP | 0.29.15 | Show the window, About | Works | Works | Not tried with a server |
+| DSpellCheck | 1.5.0 | Start, Settings | Works | Works | NotepadEX crashed at every start before #46. No dictionary was installed |
+| DoxyIt | 0.4.4 | Comment File | Works | Works | |
+| Python Script | 2.1.0.0 | Read and change the text from the console | Works | Works in part | Separately, the console shows no text; the commands run |
+
+The two that work in part draw with a Scintilla window of their own, which only NotepadEX itself can paint (`npp/own.rs`). That is why they run inside unless the user chooses otherwise.
 
 ## Never tried
 
