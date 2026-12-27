@@ -182,6 +182,12 @@ impl GraphState {
         self.auto_fit = true;
     }
 
+    /// Whether the dots stand still.
+    #[cfg(test)]
+    pub fn at_rest(&self) -> bool {
+        self.alpha <= MIN_ALPHA
+    }
+
     /// Where a dot is drawn in the panel's `rect`.
     pub fn place(&self, n: &Node, rect: Rect) -> Pos2 {
         rect.center() + (n.pos + self.pan) * self.zoom

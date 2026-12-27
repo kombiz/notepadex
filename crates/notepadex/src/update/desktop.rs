@@ -327,6 +327,11 @@ pub struct State {
 }
 
 impl State {
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.pending.is_some() || self.update.is_some()
+    }
+
     pub fn leaving(&self) -> bool {
         self.restart.is_some()
     }
@@ -504,7 +509,10 @@ const DISABLED: usize = 0;
 const ON_STARTUP: usize = 1;
 const ON_EXIT: usize = 2;
 
-fn mode(app: &App) -> usize {
+pub fn mode(app: &App) -> usize {
+    if super::FORK {
+        return DISABLED;
+    }
     crate::prefs::choice(app.dialogs.preference_page("MISC."), "IDC_COMBO_AUTOUPDATE")
 }
 
@@ -522,6 +530,10 @@ fn look(app: &mut App, ctx: &egui::Context, quiet: bool) {
 
 /// ? > Update NotepadEX.
 pub fn check(app: &mut App, ctx: &egui::Context) {
+    if super::FORK {
+        app.dialogs.message(TITLE, super::fork_text());
+        return;
+    }
     let s = &mut app.updater.desktop;
     if s.update.is_some() {
         // what there is to say about it
@@ -566,7 +578,15 @@ pub fn frame(app: &mut App, ctx: &egui::Context) {
 /// from time to time.
 fn automatic(app: &mut App, ctx: &egui::Context) {
     // a build being worked on does not replace itself
-    if cfg!(debug_assertions) {
+    if !cfg!(debug_assertions) {
+        by_itself(app, ctx);
+    }
+}
+
+/// What a window does without being asked.
+pub fn by_itself(app: &mut App, ctx: &egui::Context) {
+    // (an update that failed before the fork was installed would be offered)
+    if super::FORK {
         return;
     }
     let now = Instant::now();
@@ -1060,6 +1080,10 @@ fn begin(u: &mut Update, kind: Kind, ctx: &egui::Context) {
 /// The program ends. When no other window is open, the helper is started:
 /// it installs what was downloaded once this process is gone.
 pub fn on_exit(app: &mut App) {
+    // (a package can be there from before the fork was installed)
+    if super::FORK {
+        return;
+    }
     if crate::outside::kept_in("update", "") || crate::platform::other_windows_running(app) {
         return;
     }
@@ -1118,9 +1142,17 @@ fn start_helper(exe: &Path, args: &[std::ffi::OsString]) -> std::io::Result<()> 
 
 /// Runs as the helper when this process was started as one; the exit code.
 pub fn helper() -> Option<i32> {
-    let mut args = std::env::args_os().skip(1);
+    help(std::env::args_os().skip(1))
+}
+
+/// The helper with these arguments.
+pub fn help(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<i32> {
     if args.next()? != HELPER {
         return None;
+    }
+    // it would install upstream's release
+    if super::FORK {
+        return Some(1);
     }
     let exe = PathBuf::from(args.next()?);
     let mut args = args.peekable();
@@ -1220,6 +1252,9 @@ fn look_now(exe: &Path) -> Result<(), String> {
 /// The version that an update replaced, while the new one has not started
 /// well yet.
 pub fn previous() -> Option<Previous> {
+    if super::FORK {
+        return None;
+    }
     let exe = exe();
     let kind = Kind::of(&exe).ok()?;
     let stored = Stored::read().previous;

@@ -20,6 +20,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     SetErrorMode, SetUnhandledExceptionFilter, EXCEPTION_POINTERS, SEM_FAILCRITICALERRORS,
     SEM_NOGPFAULTERRORBOX,
 };
+use windows_sys::Win32::System::Ole::OleInitialize;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, OpenProcess, TerminateProcess, WaitForSingleObject,
     INFINITE, PROCESS_SYNCHRONIZE,
@@ -136,6 +137,8 @@ fn run(ask_at: HWND, main: HWND, dll: PathBuf) -> ! {
     // SAFETY: the setup of a process with windows; the main window of
     // NotepadEX is only named as the owner of one.
     unsafe {
+        // as Notepad++ does: without it no browser (WebView2) starts in a panel
+        OleInitialize(std::ptr::null_mut());
         THREAD.store(GetCurrentThreadId(), std::sync::atomic::Ordering::Relaxed);
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         SetUnhandledExceptionFilter(Some(crashed));

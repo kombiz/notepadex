@@ -22,6 +22,27 @@ mod tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub use desktop::{download_previous, go_back, helper, on_exit, previous, status, Previous};
 
+/// This program is a fork: it is updated from its own source
+/// (packaging/linux/update.sh). The releases that this updater knows are
+/// upstream's, and one of them would replace the fork's changes. So nothing
+/// here looks for them, offers one or installs one.
+pub const FORK: bool = true;
+
+/// What ? > Update NotepadEX says instead.
+#[cfg(not(target_arch = "wasm32"))]
+fn fork_text() -> String {
+    let how = if cfg!(target_os = "linux") {
+        "To update it, run this in a terminal:\n\nnotepadex-update"
+    } else {
+        "To update it, install a newer build of this fork."
+    };
+    format!(
+        "This is a fork's build of NotepadEX: {}.\n\n{how}\n\nThe releases of the original \
+         NotepadEX are not offered here. Installing one would remove the changes of this fork.",
+        crate::dialogs::version_text()
+    )
+}
+
 #[derive(Default)]
 pub struct Updater {
     /// Set Updater Proxy: the dialog's fields while it is open.
