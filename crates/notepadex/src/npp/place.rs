@@ -767,7 +767,9 @@ pub fn place_views(app: &mut App, rects: [Option<Rect>; 2], k: f32) {
             ops.push((sci[view], at, shown));
         }
     }
-    link::place(h.npp, &places);
+    let npp = h.npp;
+    // plugins may ask something meanwhile
+    call(app, None, || link::place(npp, &places));
     for (hwnd, [x, y, w, h], shown) in ops {
         let show = match shown {
             Some(true) => SWP_SHOWWINDOW,
