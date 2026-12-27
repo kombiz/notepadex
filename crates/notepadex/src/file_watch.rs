@@ -535,6 +535,25 @@ fn looks_at(app: &App, i: usize) -> bool {
     let tab = &app.tabs[i];
     !(tab.view.monitoring || tab.split.shadow || app.logs.is_on(tab.id))
         && !crate::saving::of_tab(app, i)
+        && !crate::huge_view::saving(app, i)
+}
+
+/// Looks at the files now, and does what is to be done about them.
+#[cfg(test)]
+pub fn look_now(app: &mut App, ctx: &egui::Context) {
+    // (an answer that is on its way is of an earlier look)
+    app.watch.looking = Default::default();
+    app.watch.next = 0.0;
+    frame(app, ctx);
+    // the answers of the threads, as `frame` takes them
+    for looking in &mut app.watch.looking {
+        if let Some(seen) = looking.take().and_then(|l| l.recv().ok()) {
+            let (send, again) = std::sync::mpsc::channel();
+            let _ = send.send(seen);
+            *looking = Some(again);
+        }
+    }
+    frame(app, ctx);
 }
 
 fn overwrites() -> bool {
