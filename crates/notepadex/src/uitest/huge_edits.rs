@@ -134,6 +134,37 @@ fn back_after_a_crash() {
     });
 }
 
+/// The window sees its own save on the disk before it knows that the save is
+/// done: that is no change of another program, and nobody is asked.
+#[test]
+fn its_own_save_is_no_change() {
+    super::isolated("huge_edits::its_own_save_is_no_change", || {
+        let (mut ui, file) = start("own.txt");
+        let ctx = ui.h.ctx.clone();
+        crate::file_watch::look_now(ui.app(), &ctx);
+        ui.type_text("typed ");
+        assert!(crate::huge_view::save(ui.app(), 0, false));
+        let began = Instant::now();
+        while !text(&file).starts_with("typed ") {
+            assert!(began.elapsed() < Duration::from_secs(60), "written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        crate::file_watch::look_now(ui.app(), &ctx);
+        assert!(!ui.app().watch.is_asking(), "its own save");
+        until(&mut ui, "saved", |ui| {
+            !crate::huge_view::saving(ui.app(), 0)
+        });
+        ui.type_text("again ");
+        assert_eq!(rows(&mut ui)[0], "typed again 0123456789");
+
+        // that of another program is still seen
+        save(&mut ui);
+        std::fs::write(&file, "other\n").unwrap();
+        crate::file_watch::look_now(ui.app(), &ctx);
+        assert!(ui.app().watch.is_asking());
+    });
+}
+
 #[test]
 fn undone_over_a_save() {
     super::isolated("huge_edits::undone_over_a_save", || {
