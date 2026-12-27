@@ -1503,6 +1503,9 @@ fn about_dialog(which: About) -> Dialog {
         } else if c.id_name == "IDC_HOME_ADDR" {
             c.text = page.home.to_string();
             c.styles.push("SS_NOTIFY".into());
+        } else if c.id_name == "IDC_BUILD_DATETIME" {
+            // Notepad++'s ends outside of the window: the date was cut off
+            (c.x, c.w) = (40, 225);
         } else if c.kind == ControlKind::GroupBox {
             c.text = page.licence_title.to_string();
         }
@@ -1818,6 +1821,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn about_has_room_for_the_version() {
+        let d = about_dialog(About::NotepadEx);
+        let field = d
+            .controls
+            .iter()
+            .find(|c| c.id_name == "IDC_BUILD_DATETIME");
+        let field = field.unwrap();
+        assert!(field.x + field.w <= d.w, "{} + {}", field.x, field.w);
+    }
 
     /// On each tab of the Find dialog the controls it shows do not overlap
     /// and are inside the dialog; the fold hides Search Mode and

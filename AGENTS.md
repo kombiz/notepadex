@@ -3,7 +3,7 @@
 This is a fork of [iairu/notepadex](https://github.com/iairu/notepadex). Some
 things exist only here and never go upstream: this file, `CLAUDE.md`, `.plan/`,
 `docs/fork-windows.md`, `verify.sh`, `.devcontainer/`,
-`packaging/linux/update.sh`, the auto-updater that is off by default, the last
+`packaging/linux/update.sh`, the updater that is switched off (`update::FORK`), the last
 lines of `.gitignore`, and `impl Drop for Ui` at the end of
 `crates/notepadex/src/uitest/driver.rs`.
 
