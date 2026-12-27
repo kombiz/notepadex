@@ -425,7 +425,7 @@ pub fn ended() -> Vec<u32> {
 
 /// Lays the windows the plugins take for Notepad++ over the real one:
 /// `views` are the places of the editors in it. Dialogs are centred on them
-/// and lists placed by them.
+/// and lists placed by them. Call it within [`win::call`].
 pub fn place(main: HWND, views: &[[i32; 4]]) {
     let mut at = POINT { x: 0, y: 0 };
     // SAFETY: the main window.
@@ -438,29 +438,33 @@ pub fn place(main: HWND, views: &[[i32; 4]]) {
     let places: Vec<[i32; 4]> = std::iter::once(window)
         .chain(views.iter().copied())
         .collect();
+    let mut moves = Vec::new();
     PEERS.with(|p| {
         for p in p.borrow_mut().iter_mut() {
             if p.buried || p.npp.is_null() || p.placed == places {
                 continue;
             }
-            for (w, r) in [p.npp, p.sci[0], p.sci[1]].into_iter().zip(&places) {
-                // SAFETY: a window of the plugin's process, moved when that
-                // comes to it.
-                unsafe {
-                    SetWindowPos(
-                        w,
-                        std::ptr::null_mut(),
-                        r[0],
-                        r[1],
-                        r[2],
-                        r[3],
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-                    );
-                }
-            }
+            let windows = [p.npp, p.sci[0], p.sci[1]];
+            moves.extend(windows.into_iter().zip(places.iter().copied()));
             p.placed.clone_from(&places);
         }
     });
+    // Windows delivers questions of the plugins meanwhile: `proc` needs PEERS
+    for (w, r) in moves {
+        // SAFETY: a window of the plugin's process, moved when that comes to
+        // it.
+        unsafe {
+            SetWindowPos(
+                w,
+                std::ptr::null_mut(),
+                r[0],
+                r[1],
+                r[2],
+                r[3],
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
 }
 
 /// NotepadEX ends: the processes have a moment to do so too.
@@ -475,5 +479,45 @@ pub fn quit() {
             std::thread::sleep(Duration::from_millis(5));
         }
         stop(pid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        static ASKED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A plugin's window that asks something when it is moved.
+    unsafe extern "system" fn asks(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if msg == WM_WINDOWPOSCHANGING {
+            send(CONTROL.with(|c| c.get()), hwnd, kind::ASK, 1, &[], None);
+            ASKED.with(|a| a.set(a.get() + 1));
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+
+    #[test]
+    fn plugins_may_ask_while_their_windows_move() {
+        CONTROL.with(|c| c.set(message_window("NotepadEXPluginsTest", Some(proc))));
+        let window = message_window("NotepadEXAsksTest", Some(asks));
+        let process = std::process::Command::new("cmd")
+            .args(["/C", "exit"])
+            .spawn()
+            .unwrap();
+        let peer = Peer {
+            process,
+            dll: PathBuf::new(),
+            control: window,
+            npp: window,
+            sci: [window; 2],
+            placed: Vec::new(),
+            buried: false,
+        };
+        PEERS.with(|p| p.borrow_mut().push(peer));
+        place(window, &[[1, 2, 30, 40], [5, 6, 70, 80]]);
+        assert_eq!(ASKED.with(|a| a.get()), 3);
     }
 }
