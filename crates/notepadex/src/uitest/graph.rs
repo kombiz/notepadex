@@ -51,7 +51,14 @@ fn laid_out(ui: &mut Ui, dots: usize) {
         std::thread::sleep(Duration::from_millis(20));
         ui.settle();
     }
-    frames(ui, 250);
+    // about 180 frames
+    for _ in 0..1000 {
+        if ui.app().wiki.graph.at_rest() {
+            return ui.settle();
+        }
+        ui.frame();
+    }
+    panic!("the dots still move");
 }
 
 fn find(ui: &Ui, role: Role, label: &str) -> Seen {
@@ -102,6 +109,9 @@ fn shows_linked_notes() {
         let at = dot(&mut ui, "Garden");
         ui.click_at(at);
         assert_eq!(ui.app().tab().name(), "Garden.md");
+        // an open note stirs the graph, and the dots must not move on their own
+        // while their places are compared
+        laid_out(&mut ui, 17);
         // the background takes the keyboard
         let rect = area(&ui);
         ui.click_at(pos2(rect.left() + 3.0, rect.bottom() - 3.0));
@@ -109,7 +119,7 @@ fn shows_linked_notes() {
         ui.key(Modifiers::NONE, Key::ArrowRight);
         ui.key(Modifiers::NONE, Key::ArrowDown);
         let after = dot(&mut ui, "Garden");
-        assert!((after - before - vec2(-40.0, -40.0)).length() < 1.0);
+        assert!((after - before - vec2(-40.0, -40.0)).length() < 0.1);
         let zoomed = |ui: &mut Ui| (dot(ui, "Home") - dot(ui, "Packing")).length();
         let near = zoomed(&mut ui);
         ui.key(Modifiers::NONE, Key::Plus);
