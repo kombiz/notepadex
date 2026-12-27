@@ -30,14 +30,13 @@ The files that the container makes in these folders can belong to root afterward
 - Test with a real click in the Plugins menu. The hook `NOTEPADEX_PLUGIN_RUN` redraws without a stop, and dialogs stay hidden.
 - Good test plugins: AnalysePlugin, CSV Lint, MarkdownPanel, NppFTP, DSpellCheck (Settings), DoxyIt (Comment File), Python Script.
 - Known gap: the column colours of CSV Lint. They need `NPPM_CREATELEXER`, which `npp/host.rs` answers with 0.
-- A new settings folder starts with a welcome window over everything. Set `NOTEPADEX_COMMANDS=x` to leave it out.
 - Over RDP, look where Windows sees the pointer (`GetCursorPos`) before you call a click lost.
 
 ## Result of 2026-12-27
 
-Windows 11 Pro (10.0.26200), a virtual machine without a graphics driver, Notepad++ 8.9.9.1 as the control, a new settings folder for each start, real clicks. The build is the zip of [run 52065648236](https://github.com/kombiz/notepadex/actions/runs/52065648236), made of the same files as `main` at `8fd86082`.
+Windows 11 Pro (10.0.26200) without a Visual C++ runtime, a virtual machine without a graphics driver (Mesa beside the program), Notepad++ 8.9.9.1 as the control, a new settings folder for each start, real clicks. The build is the zip of [run 52065648236](https://github.com/kombiz/notepadex/actions/runs/52065648236), made of the same files as `main` at `8fd86082`.
 
-"As it comes" is the place that NotepadEX chooses: AnalysePlugin and Python Script run inside, the others in a process of their own. "Run Separately" was chosen for each of them in the second round.
+"As it comes" is the place that NotepadEX chooses: AnalysePlugin and Python Script run inside, the others in a process of their own. "Run Separately" was chosen for each of them in the second round. "Works" is about what was done, not about everything that the plugin can do.
 
 | Plugin | Version | What was done | As it comes | Run Separately | What is missing |
 | --- | --- | --- | --- | --- | --- |
