@@ -78,3 +78,30 @@ fn stays_out_of_the_way() {
         assert!(!shows(&ui, "Update ready"));
     });
 }
+
+/// This is a fork: no release of upstream is looked for, offered or
+/// installed, whatever was chosen or downloaded before.
+#[test]
+fn a_fork_offers_no_release() {
+    super::isolated("update::a_fork_offers_no_release", || {
+        let mut ui = Ui::sized(false, &[], egui::vec2(1200.0, 700.0));
+        let ctx = ui.h.ctx.clone();
+        ui.app()
+            .run_command(&ctx, crate::resources::cmd::IDM_UPDATE_NPP);
+        assert!(!testing::is_busy(ui.app()), "it looks for a release");
+        ui.settle();
+        assert!(shows(&ui, "This is a fork's build"));
+        assert_eq!(cfg!(target_os = "linux"), shows(&ui, "notepadex-update"));
+        ui.shot("update-fork");
+
+        testing::put_ready();
+        super::take_outside();
+        for choice in 0..3 {
+            let page = ui.app().dialogs.preference_page_mut("MISC.");
+            page.selected.insert("IDC_COMBO_AUTOUPDATE".into(), choice);
+            crate::update::on_exit(ui.app());
+            let asked = super::take_outside();
+            assert!(!asked.iter().any(|a| a == "update"), "{asked:?}");
+        }
+    });
+}

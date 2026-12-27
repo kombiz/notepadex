@@ -327,6 +327,11 @@ pub struct State {
 }
 
 impl State {
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.pending.is_some() || self.update.is_some()
+    }
+
     pub fn leaving(&self) -> bool {
         self.restart.is_some()
     }
@@ -505,6 +510,9 @@ const ON_STARTUP: usize = 1;
 const ON_EXIT: usize = 2;
 
 fn mode(app: &App) -> usize {
+    if super::FORK {
+        return DISABLED;
+    }
     crate::prefs::choice(app.dialogs.preference_page("MISC."), "IDC_COMBO_AUTOUPDATE")
 }
 
@@ -522,6 +530,10 @@ fn look(app: &mut App, ctx: &egui::Context, quiet: bool) {
 
 /// ? > Update NotepadEX.
 pub fn check(app: &mut App, ctx: &egui::Context) {
+    if super::FORK {
+        app.dialogs.message(TITLE, super::fork_text());
+        return;
+    }
     let s = &mut app.updater.desktop;
     if s.update.is_some() {
         // what there is to say about it
@@ -1060,6 +1072,10 @@ fn begin(u: &mut Update, kind: Kind, ctx: &egui::Context) {
 /// The program ends. When no other window is open, the helper is started:
 /// it installs what was downloaded once this process is gone.
 pub fn on_exit(app: &mut App) {
+    // (a package can be there from before the fork was installed)
+    if super::FORK {
+        return;
+    }
     if crate::outside::kept_in("update", "") || crate::platform::other_windows_running(app) {
         return;
     }
@@ -1220,6 +1236,9 @@ fn look_now(exe: &Path) -> Result<(), String> {
 /// The version that an update replaced, while the new one has not started
 /// well yet.
 pub fn previous() -> Option<Previous> {
+    if super::FORK {
+        return None;
+    }
     let exe = exe();
     let kind = Kind::of(&exe).ok()?;
     let stored = Stored::read().previous;

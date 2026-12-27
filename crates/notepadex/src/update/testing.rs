@@ -81,6 +81,26 @@ pub fn offer(app: &mut App) -> Server {
     Server(current)
 }
 
+/// Whether it is looking for a release, or offers one.
+pub fn is_busy(app: &App) -> bool {
+    app.updater.desktop.busy()
+}
+
+/// A package that was downloaded earlier, by the user's wish.
+pub fn put_ready() {
+    Stored::edit(|s| {
+        s.ready = Some(desktop::Ready {
+            version: VERSION.into(),
+            kind: Kind::LinuxTar,
+            file: "package".into(),
+            sha256: String::new(),
+            signed: true,
+            exe: crate::appimage::program().unwrap_or_default(),
+            automatic: false,
+        })
+    });
+}
+
 pub fn is_ready() -> bool {
     Stored::read().ready.is_some_and(|r| r.version == VERSION)
 }

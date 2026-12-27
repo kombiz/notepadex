@@ -119,7 +119,7 @@ pub fn defaults(title: &str, d: &mut DialogState) {
                     "Enable on NotepadEX exit",
                 ],
             );
-            // off in this fork: it would install upstream's release over it
+            // off, and greyed, in this fork (update::FORK)
             d.selected.insert("IDC_COMBO_AUTOUPDATE".to_string(), 0);
             d.set_checked("IDC_CHECK_ENABLEDOCSWITCHER", true);
             d.set_checked("IDC_CHECK_STYLEMRU", true);
@@ -318,13 +318,15 @@ pub fn sync_page(title: &str, d: &mut DialogState) {
             // and finds by itself what to use without it, so the choice is kept but has nothing to switch.
             grey(d, "IDC_COMBO_SC_TECHNOLOGY_CHOICE", true);
             d.set_text("IDC_SC_TECHNOLOGY_STATIC", RENDERING_NOTE);
-            // the web app has no system tray and updates itself
+            // the web app has no system tray and updates itself; the fork
+            // is updated by its own command
             grey(
                 d,
                 "IDC_COMBO_SYSTRAY_ACTION_CHOICE",
                 crate::platform::IS_WEB,
             );
-            grey(d, "IDC_COMBO_AUTOUPDATE", crate::platform::IS_WEB);
+            let own_way = crate::platform::IS_WEB || crate::update::FORK;
+            grey(d, "IDC_COMBO_AUTOUPDATE", own_way);
             crate::command_line_tools::sync_page(d);
         }
         _ => {}
@@ -947,7 +949,7 @@ mod tests {
         // rendering mode is Notepad++'s on Windows: greyed and labelled
         assert!(d.checked("IDC_COMBO_SC_TECHNOLOGY_CHOICE#disabled"));
         assert_eq!(d.text("IDC_SC_TECHNOLOGY_STATIC"), RENDERING_NOTE);
-        assert!(!d.checked("IDC_COMBO_AUTOUPDATE#disabled"));
+        assert!(d.checked("IDC_COMBO_AUTOUPDATE#disabled"));
         // this fork: upstream's release must not replace it
         assert_eq!(choice(&d, "IDC_COMBO_AUTOUPDATE"), 0);
         d.selected.insert("IDC_COMBO_FILEUPDATECHOICE".into(), 2);
