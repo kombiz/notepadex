@@ -104,6 +104,9 @@ pub struct DialogState {
     pub sliders: HashMap<String, f32>,
     /// Edit control that takes the keyboard focus on the next frame.
     pub focus: Option<String>,
+    /// Whether the combo box that `focus` names gets its text selected too, so
+    /// that typing replaces it.
+    pub select_text: bool,
     /// Control to point out with a coloured outline, and the time
     /// (`egui::InputState::time`) until which it stays.
     pub highlight: Option<(String, f64)>,
@@ -738,10 +741,22 @@ pub fn show_controls(
                     };
                     if state.focus.as_deref() == Some(k.as_str()) {
                         resp.request_focus();
+                        if state.select_text {
+                            let end = state.text(&k).chars().count();
+                            let mut edit =
+                                egui::TextEdit::load_state(ui.ctx(), resp.id).unwrap_or_default();
+                            edit.cursor
+                                .set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(end),
+                                )));
+                            edit.store(ui.ctx(), resp.id);
+                        }
                         // a window's first frame only measures it: the focus is asked
                         // for again once the field is drawn
                         if ui.is_visible() && !ui.is_sizing_pass() {
                             state.focus = None;
+                            state.select_text = false;
                         }
                     }
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
