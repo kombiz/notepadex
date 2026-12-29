@@ -76,6 +76,25 @@ fn edit_find_what(dark: bool) {
     assert!(!ui.app().doc().is_dirty());
 }
 
+/// As in Notepad++: the word that Find fills in is selected, so typing
+/// replaces it, the second time too.
+#[test]
+fn find_what_is_selected() {
+    super::isolated("fields::find_what_is_selected", || {
+        let mut ui = open(true);
+        run(&mut ui, IDM_SEARCH_FIND);
+        assert_eq!(find_what(&mut ui), "one");
+        assert_eq!(selected(&ui), 3);
+        ui.type_text("four");
+        assert_eq!(find_what(&mut ui), "four");
+        ui.key(Modifiers::NONE, Key::Escape);
+        run(&mut ui, IDM_SEARCH_FIND);
+        assert_eq!(selected(&ui), 3);
+        ui.type_text("two");
+        assert_eq!(find_what(&mut ui), "two");
+    });
+}
+
 #[test]
 fn find_what_dark() {
     super::isolated("fields::find_what_dark", || edit_find_what(true));

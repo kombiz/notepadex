@@ -582,6 +582,7 @@ impl Dialogs {
         self.find_open = true;
         self.find_tab = tab;
         self.find.focus = Some("IDFINDWHAT".to_string());
+        self.find.select_text = true;
         if let Some(s) = seed.filter(|s| !s.is_empty() && !s.contains(['\n', '\r'])) {
             self.find.set_text("IDFINDWHAT", s);
         }
